@@ -1,0 +1,125 @@
+{
+  "orpheus": 1,
+  "title": "ai-doomerism",
+  "seed": "not-even-doomers-1",
+  "cues": [
+    {
+      "id": "01-doomsday",
+      "genre": "lemmino-noir",
+      "duration": 120,
+      "energy": 0.75,
+      "tension": 0.95,
+      "brightness": 0.3,
+      "notes": "0:00-2:00. Under the news-clip intro (intro.mp4, ~101 s) and the tin-foil-hat a-roll; rises to the 'boom, cut to black'. Phrygian menace, played straight so the gag lands.",
+      "overrides": {
+        "energy_curve": "rise"
+      }
+    },
+    {
+      "id": "02-doomer-case",
+      "genre": "lemmino-noir",
+      "duration": 145,
+      "energy": 0.55,
+      "tension": 0.6,
+      "brightness": 0.4,
+      "notes": "~2:00-4:25. Thesis statement, the book's quote and the seven premises. Ticking-dossier bed.",
+      "overrides": {}
+    },
+    {
+      "id": "03-rational-machines",
+      "genre": "lemmino-lift",
+      "duration": 245,
+      "energy": 0.5,
+      "tension": 0.2,
+      "brightness": 0.5,
+      "notes": "~4:25-8:30. A Tale of Two ASIs / Rational Machines: reason as man's tool of survival, rational beings are ends in themselves. Lydian, contemplative.",
+      "overrides": {}
+    },
+    {
+      "id": "04-super-parrots",
+      "genre": "lemmino-noir",
+      "duration": 178,
+      "energy": 0.45,
+      "tension": 0.15,
+      "brightness": 0.5,
+      "notes": "~8:30-11:25. Super Parrots: Alex the parrot, language vs mimicry. Plain minor, light and curious.",
+      "overrides": {}
+    },
+    {
+      "id": "05-llm-limits",
+      "genre": "lemmino-noir",
+      "duration": 317,
+      "energy": 0.55,
+      "tension": 0.45,
+      "brightness": 0.45,
+      "notes": "~11:25-16:45. Recursive self-improvement, the bitter lesson, hallucinations compounding, no metacognition, context windows. Long technical bed.",
+      "overrides": {}
+    },
+    {
+      "id": "06-arbitrary",
+      "genre": "lemmino-lift",
+      "duration": 83,
+      "energy": 0.7,
+      "tension": 0.1,
+      "brightness": 0.6,
+      "notes": "~16:45-18:10. 'What if?' is arbitrary; man is capable of certainty; conclusion of the rebuttal. Lydian rise as the argument's payoff.",
+      "overrides": {
+        "energy_curve": "rise"
+      }
+    },
+    {
+      "id": "07-sobriety",
+      "genre": "lemmino-noir",
+      "duration": 139,
+      "energy": 0.6,
+      "tension": 0.35,
+      "brightness": 0.45,
+      "notes": "~18:10-20:30. Would The Real Doomers Please Try Meth? Argument by sobriety, Harold Camping, why not donate everything to MIRI. Wry momentum.",
+      "overrides": {}
+    },
+    {
+      "id": "08-rationalism-hume",
+      "genre": "lemmino-noir",
+      "duration": 196,
+      "energy": 0.4,
+      "tension": 0.5,
+      "brightness": 0.35,
+      "notes": "~20:30-23:40. Rationalism splits reason from reality; word-spells; Hume's backgammon quote; mind-body dichotomy. Harmonic minor, sparse and cold.",
+      "overrides": {}
+    },
+    {
+      "id": "09-grift-insider",
+      "genre": "lemmino-noir",
+      "duration": 144,
+      "energy": 0.6,
+      "tension": 0.8,
+      "brightness": 0.4,
+      "notes": "~23:40-26:05. The AI Doom Grift: the subscriber's account, 'we as humans are nothing next to this product', 'you just have to be practical'. Phrygian exposé.",
+      "overrides": {}
+    },
+    {
+      "id": "10-grift-money",
+      "genre": "lemmino-noir",
+      "duration": 143,
+      "energy": 0.8,
+      "tension": 0.6,
+      "brightness": 0.45,
+      "notes": "~26:05-28:30. Thiel, Moskovitz, Tallinn, MIRI donors, both sides making money; builds to 'if you believed in impending doom, would you act the same way?' then dip to black.",
+      "overrides": {
+        "energy_curve": "rise"
+      }
+    },
+    {
+      "id": "11-outro",
+      "genre": "lemmino-lift",
+      "duration": 40,
+      "energy": 0.6,
+      "tension": 0.0,
+      "brightness": 0.65,
+      "notes": "After the dip to black: video plug, 'Shalom', end screen.",
+      "overrides": {
+        "energy_curve": "fall"
+      }
+    }
+  ]
+}
