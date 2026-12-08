@@ -134,3 +134,13 @@ Per-stem sox reverb (`reverb` on the part), stem gain, the sidechain
 pump, textures, master fx chain, loudness and exact-duration trimming
 all apply identically to both backends — a patch should produce a
 reasonably dry, healthy-level signal and let orpheus do the mix.
+
+**Level matching.** An aux stem's absolute level is not trusted: orpheus
+also renders the part's GM fallback (cached) and scales the aux stem to
+the same *active* loudness (RMS over the half-second windows where the
+part is playing, peak-limited to -1 dBFS). So a part's `gain` means the
+same thing on both backends, a genre mixes identically with or without
+aux, and a hot or quiet patch can't bury the rest of the arrangement.
+Patch-internal balance (e.g. kick vs hats inside a kit) is still the
+patch's job. Without this, patches rendered ~15-25 dB hotter than GM
+stems and dominated every mix.

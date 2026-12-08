@@ -41,11 +41,15 @@ def cmd_check(args) -> int:
             else:
                 merged = schema.deep_merge(schema.GENRE_DEFAULTS, doc)
                 warnings: list[str] = []
-                schema._sanitize(merged, warnings)
+                checked = schema.resolve_choices(
+                    schema.deep_merge(merged, {}), ("check",))
+                schema._sanitize(checked, warnings)
                 from . import gm
                 for pname, part in merged["parts"].items():
-                    if "instrument" in part:
-                        gm.program(part["instrument"])
+                    inst = part.get("instrument")
+                    for iname in (inst if isinstance(inst, list) else [inst]):
+                        if iname:
+                            gm.program(iname)
                 for w in warnings:
                     print(f"  warn: {w}")
                 print(f"OK  {name} (genre '{merged.get('name', '?')}')")
@@ -182,8 +186,11 @@ for each an existing genre, a duration in seconds, and vibe macros
 
 Prefer vibe macros over overrides; only add "overrides" when a section
 truly needs a departure from its genre (e.g. drop drums for a eulogy).
-Keep energy <= 0.5 wherever narration must stay intelligible. Use the
-schema reference below; the "notes" field is for the human editor.
+Choose energy for what the MUSIC should do in that section, not to make
+room for the voice: the editor sets music levels and ducking under
+narration in their NLE, so never lower energy (or loudness) just because
+someone is talking. Use the schema reference below; the "notes" field is
+for the human editor.
 
 Output: a single JSON object, nothing else. It will be saved as
 videos/<name>.json.

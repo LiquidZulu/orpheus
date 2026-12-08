@@ -35,6 +35,7 @@ class Section:
     bars: int
     mult: float  # energy multiplier
     name: str
+    letter: str = "A"  # harmonic/melodic material: A = home, B/C = contrast
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Composition:
     progression: list[str]
     sections: list[Section]
     chord_timeline: list[tuple[int, theory.Chord]]  # (start_bar, chord)
+    form: dict[str, list[str]] | None = None  # letter -> progression
 
 
 _CURVES = {
@@ -54,6 +56,10 @@ _CURVES = {
     "arc":  [("intro", 0.55, 1), ("build", 0.8, 2), ("peak", 1.0, 3), ("outro", 0.65, 1)],
     "rise": [("intro", 0.5, 1), ("build", 0.7, 2), ("rise", 0.85, 2), ("peak", 1.0, 3)],
     "fall": [("peak", 1.0, 3), ("ease", 0.8, 2), ("calm", 0.6, 2), ("outro", 0.5, 1)],
+    # build, drop-in, mid-piece breakdown, return: the classic electronic
+    # score shape (and LEMMiNO's measured one)
+    "arc_break": [("intro", 0.55, 1), ("build", 0.8, 2), ("peak", 1.0, 2),
+                  ("break", 0.5, 1), ("peak", 1.0, 2), ("outro", 0.6, 1)],
 }
 
 
@@ -110,38 +116,102 @@ def energy_at_bar(sections: list[Section], bar: int, base: float) -> float:
     return base
 
 
-def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
-                         key_root_pc: int, mode: str) -> tuple[list[tuple[int, theory.Chord]], list[str]]:
+def _rotate(prog: list[str], k: int) -> list[str]:
+    k %= max(1, len(prog))
+    return prog[k:] + prog[:k]
+
+
+def plan_form(spec: dict, sections: list[Section], base_labels: tuple
+              ) -> tuple[list[str], dict[str, list[str]]]:
+    """Assign each section a letter and each letter a progression.
+
+    The first section, intro and outro are home material (A). Other
+    section *names* get contrasting material with probability
+    `harmony.contrast`; repeated names (e.g. two peaks) share a letter,
+    like a recurring chorus. Returns (main progression, letter -> prog).
+    """
     r = rng.stream(*base_labels, "progression")
-    pool = spec["harmony"]["progressions"]
-    progression = list(pool[r.randrange(len(pool))])
+    pool = [list(p) for p in spec["harmony"]["progressions"]]
+    main = pool[r.randrange(len(pool))]
+    contrast = float(spec["harmony"].get("contrast", 0.5))
+    rf = rng.stream(*base_labels, "form")
+    others = [p for p in pool if p != main]
+    rf.shuffle(others)
+    progs: dict[str, list[str]] = {"A": main}
+    by_name: dict[str, str] = {}
+    letters = iter("BCDEFG")
+    for i, s in enumerate(sections):
+        roll = rf.random()
+        if i == 0 or s.name in ("intro", "outro", "tail"):
+            s.letter = "A"
+        elif s.name in by_name:
+            s.letter = by_name[s.name]
+        elif roll < contrast:
+            s.letter = next(letters, "B")
+            if s.letter not in progs:
+                progs[s.letter] = (others.pop(0) if others
+                                   else _rotate(main, 1 + len(progs)))
+        else:
+            s.letter = "A"
+        by_name.setdefault(s.name, s.letter)
+    return main, progs
+
+
+def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
+                         key_root_pc: int, mode: str,
+                         sections: list[Section] | None = None
+                         ) -> tuple[list[tuple[int, theory.Chord]], list[str],
+                                    dict[str, list[str]]]:
+    sections = sections or [Section(0, bars, 1.0, "body")]
+    main, progs = plan_form(spec, sections, base_labels)
+    r = rng.stream(*base_labels, "progression", "slots")
+    rv = rng.stream(*base_labels, "form", "phrases")
     bpc = int(spec["harmony"]["bars_per_chord"])
     ext = float(spec["harmony"]["extensions"])
+    contrast = float(spec["harmony"].get("contrast", 0.5))
 
     timeline: list[tuple[int, theory.Chord]] = []
-    i = 0
-    bar = 0
-    while bar < bars:
-        symbol = progression[i % len(progression)]
-        try:
-            chord = theory.parse_roman(symbol, key_root_pc, mode)
-        except ValueError:
-            chord = theory.parse_roman("i", key_root_pc, mode)
-        # extension policy: seeded, stable per slot
-        if len(chord.intervals) == 3 and r.random() < ext:
-            seventh = 10 if chord.is_minorish or chord.degree in (4, 6) else 11
-            chord = theory.Chord(chord.symbol, chord.root_pc,
-                                 chord.intervals + [seventh], chord.degree)
-        timeline.append((bar, chord))
-        bar += bpc
-        i += 1
+    for s in sections:
+        prog = progs.get(s.letter, main)
+        block = max(1, len(prog) * bpc)
+        bar, k = s.start_bar, 0
+        end = s.start_bar + s.bars
+        while bar < end:
+            # long sections breathe as AABA phrases: the third block of
+            # every four plays a rotated variant of the progression
+            this = prog
+            if (k % 4 == 2 and s.bars >= 3 * block and rv.random() < contrast):
+                this = _rotate(prog, len(prog) // 2 or 1)
+            for i, symbol in enumerate(this):
+                cb = bar + i * bpc
+                if cb >= end:
+                    break
+                try:
+                    chord = theory.parse_roman(symbol, key_root_pc, mode)
+                except ValueError:
+                    chord = theory.parse_roman("i", key_root_pc, mode)
+                # extension policy: seeded, stable per slot
+                if len(chord.intervals) == 3 and r.random() < ext:
+                    seventh = 10 if chord.is_minorish or chord.degree in (4, 6) else 11
+                    chord = theory.Chord(chord.symbol, chord.root_pc,
+                                         chord.intervals + [seventh], chord.degree)
+                timeline.append((cb, chord))
+            bar += block
+            k += 1
     # resolve the ending to the tonic
     if timeline:
         last_bar = timeline[-1][0]
         tonic_sym = "i" if theory.mode_scale(mode)[2] == 3 else "I"
         tonic = theory.parse_roman(tonic_sym, key_root_pc, mode)
         timeline[-1] = (last_bar, tonic)
-    return timeline, progression
+    return timeline, main, progs
+
+
+def section_at(sections: list[Section], bar: int) -> Section:
+    for s in sections:
+        if s.start_bar <= bar < s.start_bar + s.bars:
+            return s
+    return sections[-1]
 
 
 def chord_at(timeline: list[tuple[int, theory.Chord]], bar: int) -> theory.Chord:
@@ -186,8 +256,8 @@ def compose(spec: dict, cue: dict, video_seed: str) -> Composition:
     # --- form --------------------------------------------------------------
     bars = nbars
     sections = plan_sections(bars, spec.get("energy_curve", "arc"))
-    timeline, progression = build_chord_timeline(
-        spec, bars, base, root_pc, mode)
+    timeline, progression, form = build_chord_timeline(
+        spec, bars, base, root_pc, mode, sections)
 
     swing = float(spec.get("swing", 0.5))
     energy = derived["energy"]
@@ -197,6 +267,7 @@ def compose(spec: dict, cue: dict, video_seed: str) -> Composition:
         base_labels=base, chord_at=lambda b: chord_at(timeline, b),
         energy_at=lambda b: energy_at_bar(sections, b, energy),
         swing_time=lambda tt: swing_time(tt, swing),
+        section_at=lambda b: section_at(sections, b),
     )
 
     stems: list[Stem] = []
@@ -235,4 +306,5 @@ def compose(spec: dict, cue: dict, video_seed: str) -> Composition:
     return Composition(
         bpm=bpm, bars=bars, stems=stems, key_root=root_name, mode=mode,
         progression=progression, sections=sections, chord_timeline=timeline,
+        form=form,
     )

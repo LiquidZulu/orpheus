@@ -18,7 +18,7 @@ Same docs + same seeds ⇒ byte-identical audio, every time.
                 │
          fx + mixdown           sox / numpy: reverb, pump, vinyl, master
                 │
-       build/<video>/<cue>.wav + .mp3
+       build/<video>/<cue>.wav
 ```
 
 ## Setup (one-time)
@@ -103,5 +103,6 @@ videos/        per-video cue sheets
 soundfonts/    drop extra .sf2 files here, refer to them by filename
 src/orpheus/   the engine (pure python + numpy, zero pip deps)
 build/         rendered audio + cache (gitignored)
-docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans)
+docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans),
+               styles/ (per-artist styleguides behind genre docs)
 ```

@@ -40,6 +40,8 @@ CONTROLS = [
         {"path": "harmony.bars_per_chord", "label": "Bars per chord", "type": "slider", "min": 1, "max": 4, "step": 1},
         {"path": "harmony.extensions", "label": "Extensions", "type": "slider", "min": 0, "max": 1, "step": 0.05},
         {"path": "harmony.voicing", "label": "Voicing", "type": "select", "options": ["close", "open", "shell"]},
+        {"path": "harmony.contrast", "label": "Contrast", "type": "slider", "min": 0, "max": 1, "step": 0.05},
+        {"path": "energy_curve", "label": "Form", "type": "select", "options": ["arc", "arc_break", "flat", "rise", "fall"]},
     ]},
     {"group": "Melody", "items": [
         {"path": "parts.melody.enabled", "label": "Melody on", "type": "toggle"},
@@ -60,6 +62,9 @@ CONTROLS = [
          "options": ["root", "root_fifth", "pulse", "walk", "arp"]},
         {"path": "parts.arp.enabled", "label": "Arp on", "type": "toggle"},
         {"path": "parts.arp.instrument", "label": "Arp", "type": "instrument"},
+        {"path": "parts.arp.pattern", "label": "Arp pattern", "type": "select",
+         "options": ["up", "down", "updown", "pedal", "skip", "random"]},
+        {"path": "parts.arp.variation", "label": "Arp variation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
     ]},
     {"group": "Mix", "items": [
         {"path": "parts.pad.enabled", "label": "Pad on", "type": "toggle"},
@@ -187,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         if not str(f).startswith(str(paths.build_dir().resolve())) or not f.exists():
             return self.send_error(404)
         data = f.read_bytes()
-        ctype = "audio/mpeg" if f.suffix == ".mp3" else "audio/wav"
+        ctype = "audio/wav"
         rng_header = self.headers.get("Range")
         start, end = 0, len(data) - 1
         status = 200
@@ -230,7 +235,6 @@ class Handler(BaseHTTPRequestHandler):
                 manifest = pipeline.render_cue(video, payload["cue"], overrides)
             spec, cue, _ = schema.resolve_cue(video, payload["cue"], overrides)
             manifest["audio_url"] = "/audio/" + manifest["wav"]
-            manifest["mp3_url"] = "/audio/" + manifest["mp3"]
             manifest["resolved"] = _strip_private(spec)
             _json_response(self, manifest)
         except Exception as e:

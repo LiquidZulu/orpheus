@@ -76,9 +76,14 @@ run `orpheus check` and fix warnings.
   sparingly — e.g. `{"parts": {"drums": {"style": "half_time"}}}`.
 
 Guidance when converting a script into cues: one cue per emotional
-section of the essay; keep `energy` ≤ 0.5 for narration beds (melody and
-busy drums stay out of the voice's way); save `energy` ≥ 0.7 for montages
-and payoffs; use `tension` to track the argument's stakes, not loudness.
+section of the essay; set `energy` by how much the *music* should be
+doing there (sparse reflection ≈ 0.3, steady momentum ≈ 0.5, montages and
+payoffs ≥ 0.7); use `tension` to track the argument's stakes, not loudness.
+
+**Mixing against narration is not orpheus's job.** The editor sets the
+music's level and ducks it under the voice in their NLE. Don't lower
+`energy`, thin the arrangement or drop `target_rms_db` because a section
+is narrated — deliver the music the section calls for, at full level.
 
 ---
 
@@ -118,7 +123,7 @@ describe what defines the style.
 | `swing` | 0.5 = straight, 0.58 = lazy hip-hop, 0.66 = full triplet shuffle (max 0.75) |
 | `key.roots` | note names the engine may choose from: `C C# Db D ... B` |
 | `key.modes` | from: `major ionian minor aeolian dorian phrygian lydian mixolydian harmonic_minor melodic_minor`. Cue `tension` picks darker ones from this list |
-| `energy_curve` | `arc` (intro→build→peak→outro), `flat`, `rise`, `fall` |
+| `energy_curve` | `arc` (intro→build→peak→outro), `arc_break` (arc with a mid-piece breakdown and a returning peak: the electronic-score shape), `flat`, `rise`, `fall` |
 
 ### Harmony
 
@@ -130,7 +135,29 @@ describe what defines the style.
 - `bars_per_chord`: 1-4. Slower harmonic rhythm = calmer.
 - `extensions` 0..1: chance of adding 7ths to plain triads.
 - `voicing`: `close`, `open` (spread), `shell` (sparse jazz).
+- `contrast` 0..1 (default 0.6): song form. One progression from the
+  pool is the home material (A: first section, intro, outro); each other
+  section *name* gets a different progression from the pool (B, C, …)
+  with this probability, and repeated names share theirs (two `peak`s =
+  a returning chorus). Long sections also play AABA phrases (a rotated
+  variant on the third phrase). The melody writes a fresh motif for each
+  contrasting letter and the arp re-chooses its look per section. 0 = one
+  loop for the whole cue (hypnotic); 0.7+ = clearly sectional. Because
+  contrast draws from the pool, give 6-8 progressions, all in one dialect.
 - The final chord of every cue is forced to the tonic so cues resolve.
+
+### Option lists: variety between cues
+
+Any part setting (`instrument`, `aux_patch`, `pattern`, `style`, `rate`,
+`octave`, `density`, `motif_bars`, …) and the top-level `energy_curve`,
+`soundfont`, `harmony.voicing` and `harmony.bars_per_chord` may be a
+**list of options** instead of a single value. Each cue picks one
+(seeded by the video seed, cue id and cue seed), so several cues using
+the same genre come out with different pads, leads, arp voices, grooves
+and forms, reproducibly. Repeat an option to weight it:
+`"instrument": ["acoustic_grand_piano", "acoustic_grand_piano", "celesta"]`.
+Only list options that all belong to the style. A cue's `overrides`
+(or a studio dial) replaces the list with a fixed value.
 
 ### Parts
 
@@ -156,10 +183,14 @@ Part-specific keys:
 - `bass.pattern`: `root`, `root_fifth`, `pulse` (8ths), `walk` (jazz
   quarter walk), `arp`.
 - `melody`: `density` 0-1 (notes per beat), `rest` 0-1 (chance a phrase
-  slot is silence — keep ≥ 0.3 under narration), `motif_bars` 1-4,
+  slot is silence; a breathing, phrase-and-answer lead is ≈ 0.3-0.5), `motif_bars` 1-4,
   `variation` 0-1 (how much the motif mutates), `range` in semitones.
 - `arp`: `rate` `8th`/`16th`, `span` semitones, `pattern`
-  `up`/`down`/`updown`/`random`.
+  `up`/`down`/`updown`/`pedal` (root alternating with upper notes)/
+  `skip` (leapfrogging)/`random`, `variation` 0-1 (default 0.5): per
+  section the arp may switch pattern, jump an octave at peaks or drop
+  one in breakdowns, take on a rhythmic gate (e.g. x.xx) and breathe at
+  phrase ends. 0 = one fixed pattern throughout.
 - `drums.style`: `lofi_hiphop`, `boom_bap`, `four_floor`, `half_time`,
   `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
   `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
@@ -183,8 +214,12 @@ Part-specific keys:
 
 ### mix
 
-`target_rms_db` (-30..-8): loudness target. Narration beds ≈ -19 to -17,
-foreground montage music ≈ -15.
+`target_rms_db` (-30..-8): delivery loudness of the rendered file. This
+is *not* a mix level against narration (the editor does that in their
+NLE): keep it around -15 for every genre so cues arrive at a consistent,
+healthy level and cut together cleanly. Only deviate for a genre whose
+character is genuinely quieter/denser (e.g. -17 for a sparse ambient
+piece, -13 for a wall-of-sound one).
 
 ---
 
@@ -197,13 +232,16 @@ the schema:
 
 - Tempo and whether the hats swing → `tempo`, `swing`, `drums.style`.
 - The 2-4 chords that loop, as roman numerals in the song's key →
-  `harmony.progressions` (give 3-4 alternatives in the same dialect).
+  `harmony.progressions` (give 6-8 alternatives in the same dialect; the
+  form draws contrasting sections from this pool).
 - Mode/colour (major? dorian? phrygian darkness?) → `key.modes`.
 - Lead/chord/bass timbres → nearest GM `instrument` names.
 - Production: vinyl noise → `texture`; pumping compression → `pump`;
   dull/dark master → `lowpass_hz`; roominess → reverb values.
 - How arrangements build → `activation` ladder (pad lowest, arp highest)
-  and `energy_curve`.
+  and `energy_curve`; how sectional the songs are → `harmony.contrast`.
+- The range of timbres/grooves the artist uses across their catalog →
+  option lists (see above), so a video's cues don't all sound alike.
 
 Do not try to reproduce a specific melody or recording — the goal is the
 *vibe* of a style, generated fresh and copyright-clean.

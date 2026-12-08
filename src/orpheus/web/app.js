@@ -95,7 +95,14 @@ function buildControl(item) {
     val.className = "val";
     input.addEventListener("input", () => { val.textContent = fmt(+input.value); });
     input.addEventListener("change", () => commit(+input.value));
-    wrap.appendChild(input);
+    // marker above the track showing the doc's (initial) value
+    const track = document.createElement("div");
+    track.className = "slider-wrap";
+    const mark = document.createElement("div");
+    mark.className = "base-mark";
+    track.appendChild(mark);
+    track.appendChild(input);
+    wrap.appendChild(track);
     wrap.appendChild(val);
   } else if (item.type === "toggle") {
     const input = document.createElement("input");
@@ -154,6 +161,20 @@ function refreshControls() {
     const select = wrap.querySelector("select");
     const val = wrap.querySelector(".val");
     if (input && value !== undefined) { input.value = value; if (val) val.textContent = fmt(value); }
+    const mark = wrap.querySelector(".base-mark");
+    if (mark) {
+      const base = state.base[path];
+      const lo = +input.min, hi = +input.max;
+      if (typeof base === "number" && hi > lo) {
+        const frac = Math.min(1, Math.max(0, (base - lo) / (hi - lo)));
+        // thumb is 14px wide, so its centre travels from 7px to (width - 7px)
+        mark.style.left = `calc(7px + (100% - 14px) * ${frac})`;
+        mark.title = `doc value: ${fmt(base)}`;
+        mark.hidden = false;
+      } else {
+        mark.hidden = true;
+      }
+    }
     if (check) check.checked = !!value;
     if (text) text.value = value || "";
     if (select && value !== undefined) select.value = String(value);
@@ -225,7 +246,7 @@ async function render() {
     setStatus(`done in ${secs}s (${manifest.stem_cache_hits} cached stems)`);
     showManifest(manifest);
     pushHistory(manifest);
-    playUrl(manifest.mp3_url);
+    playUrl(manifest.audio_url);
     showWarnings(manifest.warnings);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
@@ -242,9 +263,10 @@ function showManifest(m) {
     .map(([n, s]) => `${n}(${s.notes})`).join(" ");
   $("#meta").textContent =
     `${m.bpm} bpm · ${m.key} · ${m.bars} bars\n` +
-    `progression: ${m.progression.join(" → ")}\n` +
+    (m.form ? Object.entries(m.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n") + "\n"
+            : `progression: ${m.progression.join(" → ")}\n`) +
     `stems: ${stems}\n` +
-    `sections: ${m.sections.map((s) => `${s.name}×${s.bars / 4}`).join(" ")}`;
+    `sections: ${m.sections.map((s) => `${s.name}${s.letter ? "(" + s.letter + ")" : ""}×${s.bars / 4}`).join(" ")}`;
 }
 
 function playUrl(url) {
@@ -257,7 +279,7 @@ function pushHistory(m) {
   const diff = Object.entries(state.overrides)
     .map(([k, v]) => `${k.split(".").pop()}=${fmt(v)}`).join(" ") || "doc values";
   state.history.unshift({
-    url: m.mp3_url, label: `${m.bpm}bpm ${m.key} — ${diff}`, key: m.mix_key,
+    url: m.audio_url, label: `${m.bpm}bpm ${m.key} — ${diff}`, key: m.mix_key,
   });
   state.history = state.history.slice(0, 10);
   const ol = $("#history");

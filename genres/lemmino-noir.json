@@ -1,0 +1,47 @@
+{
+  "orpheus": 1,
+  "name": "lemmino-noir",
+  "description": "LEMMiNO-style investigative documentary score: ticking synth sequences, deep sustained sub, dark pads, sparse reverbed piano/celesta motifs, distant half-time drums, mid-piece breakdowns. Mystery, dossiers, mounting stakes.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 64, "max": 96},
+  "swing": 0.5,
+  "key": {"roots": ["A#", "D", "E", "A", "C#", "B", "F", "G"], "modes": ["minor", "harmonic_minor", "phrygian"]},
+  "energy_curve": ["arc_break", "arc_break", "arc"],
+  "harmony": {
+    "progressions": [
+      ["i", "bVI", "bIII", "bVII"],
+      ["i", "i", "bVI", "bVII"],
+      ["i", "iv", "bVI", "v"],
+      ["bVI", "bVII", "i", "i"],
+      ["i", "bVII", "bVI", "bVII"],
+      ["i", "v", "bVI", "iv"],
+      ["iv", "i", "bVI", "bVII"],
+      ["bVI", "iv", "i", "v"]
+    ],
+    "bars_per_chord": [2, 2, 1],
+    "extensions": 0.2,
+    "voicing": "open",
+    "contrast": 0.75
+  },
+  "parts": {
+    "pad": {"instrument": ["warm_pad", "halo_pad", "bowed_pad", "choir_pad"], "octave": 3, "velocity": 48, "gain": 0.55, "reverb": 0.6, "activation": 0.0},
+    "arp": {"enabled": true, "instrument": ["square_lead", "celesta"], "aux_patch": ["lemmino-pluck", "lemmino-pluck", "lemmino-glass"], "octave": [4, 4, 5], "rate": ["16th", "16th", "8th"], "span": 12, "pattern": ["up", "updown", "pedal", "skip"], "variation": 0.65, "velocity": 46, "humanize": 0.0, "gain": 0.95, "reverb": 0.35, "activation": 0.25},
+    "bass": {"instrument": "synth_bass_2", "aux_patch": "lemmino-sub", "octave": 1, "pattern": ["root", "root", "root_fifth", "pulse"], "velocity": 84, "humanize": 0.0, "gain": 0.9, "reverb": 0.0, "activation": 0.3},
+    "chords": {"instrument": ["string_ensemble_2", "string_ensemble_1", "synth_strings_2"], "octave": 3, "pattern": ["sustained", "sustained", "pulse"], "velocity": 50, "gain": 0.55, "reverb": 0.5, "activation": 0.4},
+    "melody": {"instrument": ["acoustic_grand_piano", "acoustic_grand_piano", "celesta", "vibraphone", "electric_piano_2"], "octave": 5, "density": [0.25, 0.3, 0.4], "rest": 0.45, "motif_bars": [1, 2, 2, 4], "variation": 0.45, "range": 12, "velocity": 60, "humanize": 0.015, "gain": 0.75, "reverb": 0.6, "activation": 0.5},
+    "drums": {"style": ["half_time", "half_time", "downtempo"], "aux_patch": "lemmino-kit", "intensity": 0.55, "humanize": 0.005, "fills": 0.3, "gain": 0.85, "reverb": 0.4, "activation": 0.55},
+    "texture": {"type": "none", "gain": 0.0}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 28,
+      "lowpass_hz": 10000,
+      "reverb": 0.35,
+      "compress": 0.4,
+      "saturation": 0.15,
+      "wow_flutter": 0.0,
+      "pump": 0.15
+    }
+  },
+  "mix": {"master_gain": 0.9, "target_rms_db": -15}
+}

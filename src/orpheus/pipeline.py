@@ -54,6 +54,27 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
     stem_files: list[tuple[str, Path, float]] = []  # (name, wav, gain)
     stem_meta: dict[str, dict] = {}
     cache_hits = 0
+
+    def render_gm(stem) -> tuple[str, Path, bool]:
+        """Render a stem through fluidsynth (cached). Returns (key, wav, hit)."""
+        midi_tmp = tmp_dir / f"{cue_id}-{stem.name}.mid"
+        midi_bytes = write_midi(
+            midi_tmp, stem.notes, comp.bpm,
+            program=stem.program, channel=stem.channel, tail_beats=8.0)
+        key = _h(paths.ENGINE_VERSION, "stem", midi_bytes, sf2,
+                 SYNTH_GAIN, round(stem.reverb, 4))
+        wav = stem_dir / f"{key}.wav"
+        if wav.exists():
+            return key, wav, True
+        raw = tmp_dir / f"{key}-raw.wav"
+        synth.render_midi(midi_tmp, sf2, raw, gain=SYNTH_GAIN)
+        if stem.reverb > 0.01:
+            synth.stem_reverb(raw, wav, stem.reverb)
+            raw.unlink(missing_ok=True)
+        else:
+            raw.replace(wav)
+        return key, wav, False
+
     for stem in comp.stems:
         part = spec["parts"].get(stem.name, {})
         patch_name = str(part.get("aux_patch", "") or "")
@@ -67,43 +88,37 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
                 f"using GM '{part.get('instrument', '?')}'")
 
         if use_aux:
+            # The GM fallback render is the loudness reference: the aux stem
+            # is scaled to match it, so a part's `gain` means the same on
+            # both backends and a hot patch can't bury the rest of the mix.
+            gm_key, gm_wav, _ = render_gm(stem)
             job = backends.build_job(
                 patch_name, stem.notes, comp.bpm,
                 duration_s=cue["duration"], tail_s=4.0,
                 is_drums=stem.is_drums)
             key = _h(paths.ENGINE_VERSION, "aux-stem", job,
-                     patch_file.read_bytes(), round(stem.reverb, 4))
+                     patch_file.read_bytes(), round(stem.reverb, 4), gm_key)
             wav = stem_dir / f"{key}.wav"
             was_cached = wav.exists()
             if was_cached:
                 cache_hits += 1
             else:
                 raw = tmp_dir / f"{key}-raw.wav"
+                wet = tmp_dir / f"{key}-wet.wav"
                 backends.render_stem_aux(job, raw, tmp_dir)
                 if stem.reverb > 0.01:
-                    synth.stem_reverb(raw, wav, stem.reverb)
+                    synth.stem_reverb(raw, wet, stem.reverb)
                     raw.unlink(missing_ok=True)
                 else:
-                    raw.replace(wav)
+                    raw.replace(wet)
+                x = audio.read_wav(wet)
+                g = audio.match_level_gain(x, audio.read_wav(gm_wav))
+                audio.write_wav(wav, x * g)
+                wet.unlink(missing_ok=True)
         else:
-            midi_tmp = tmp_dir / f"{cue_id}-{stem.name}.mid"
-            midi_bytes = write_midi(
-                midi_tmp, stem.notes, comp.bpm,
-                program=stem.program, channel=stem.channel, tail_beats=8.0)
-            key = _h(paths.ENGINE_VERSION, "stem", midi_bytes, sf2,
-                     SYNTH_GAIN, round(stem.reverb, 4))
-            wav = stem_dir / f"{key}.wav"
-            was_cached = wav.exists()
+            key, wav, was_cached = render_gm(stem)
             if was_cached:
                 cache_hits += 1
-            else:
-                raw = tmp_dir / f"{key}-raw.wav"
-                synth.render_midi(midi_tmp, sf2, raw, gain=SYNTH_GAIN)
-                if stem.reverb > 0.01:
-                    synth.stem_reverb(raw, wav, stem.reverb)
-                    raw.unlink(missing_ok=True)
-                else:
-                    raw.replace(wav)
         stem_files.append((stem.name, wav, stem.gain))
         stem_meta[stem.name] = {
             "file": str(wav.relative_to(paths.build_dir())),
@@ -125,7 +140,6 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
     }
     mix_key = _h(paths.ENGINE_VERSION, "mix", json.dumps(mix_params, sort_keys=True))
     final_wav = mix_dir / f"{mix_key}.wav"
-    final_mp3 = mix_dir / f"{mix_key}.mp3"
 
     if not final_wav.exists():
         # mixdown
@@ -183,22 +197,21 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
         audio.write_wav(final_wav, x)
         premaster.unlink(missing_ok=True)
         mastered.unlink(missing_ok=True)
-    if not final_mp3.exists():
-        synth.encode_mp3(final_wav, final_mp3)
 
     return {
         "video": video.get("title", ""),
         "cue": cue_id,
         "wav": str(final_wav.relative_to(paths.build_dir())),
-        "mp3": str(final_mp3.relative_to(paths.build_dir())),
         "mix_key": mix_key,
         "duration": cue["duration"],
         "bpm": comp.bpm,
         "key": f"{comp.key_root} {comp.mode}",
         "progression": comp.progression,
+        "form": comp.form,
         "bars": comp.bars,
         "sections": [{"name": s.name, "start_bar": s.start_bar,
-                      "bars": s.bars, "mult": s.mult} for s in comp.sections],
+                      "bars": s.bars, "mult": s.mult, "letter": s.letter}
+                     for s in comp.sections],
         "stems": stem_meta,
         "soundfont": str(sf2),
         "warnings": warnings,
@@ -210,7 +223,7 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
 def render_video(video_name: str, cue_id: str | None = None,
                  out_dir: Path | None = None, progress=print) -> list[dict]:
     """CLI entry: render all (or one) cue(s) and copy results to
-    build/<video>/<cue>.{wav,mp3} plus a manifest.json."""
+    build/<video>/<cue>.wav plus a manifest.json."""
     video = schema.load_video(video_name)
     title = str(video.get("title") or Path(video_name).stem)
     out = out_dir or (paths.build_dir() / _safe(title))
@@ -224,11 +237,9 @@ def render_video(video_name: str, cue_id: str | None = None,
         cid = cue["id"]
         progress(f"  rendering cue '{cid}' ...")
         m = render_cue(video, cid)
-        for ext in ("wav", "mp3"):
-            src = paths.build_dir() / m[ext]
-            dst = out / f"{_safe(cid)}.{ext}"
-            dst.write_bytes(src.read_bytes())
-            m[ext + "_out"] = str(dst)
+        dst = out / f"{_safe(cid)}.wav"
+        dst.write_bytes((paths.build_dir() / m["wav"]).read_bytes())
+        m["wav_out"] = str(dst)
         manifests.append(m)
         progress(f"    -> {out / (_safe(cid) + '.wav')}  "
                  f"[{m['bpm']} bpm, {m['key']}, {m['render_seconds']}s render]")

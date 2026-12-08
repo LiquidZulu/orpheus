@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import paths, rng
 
 GENRE_DEFAULTS: dict[str, Any] = {
     "orpheus": 1,
@@ -30,6 +30,7 @@ GENRE_DEFAULTS: dict[str, Any] = {
         "bars_per_chord": 2,
         "extensions": 0.5,
         "voicing": "close",
+        "contrast": 0.6,
     },
     "parts": {
         "chords": {
@@ -54,7 +55,8 @@ GENRE_DEFAULTS: dict[str, Any] = {
         },
         "arp": {
             "enabled": False, "instrument": "vibraphone", "octave": 5,
-            "rate": "8th", "span": 12, "pattern": "updown", "velocity": 56,
+            "rate": "8th", "span": 12, "pattern": "updown", "variation": 0.5,
+            "velocity": 56,
             "humanize": 0.01, "gain": 0.5, "reverb": 0.4, "activation": 0.55,
         },
         "drums": {
@@ -93,6 +95,7 @@ _MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
 _CLAMPS: dict[str, tuple[float, float]] = {
     "swing": (0.5, 0.8),
     "harmony.extensions": (0.0, 1.0),
+    "harmony.contrast": (0.0, 1.0),
     "harmony.bars_per_chord": (1, 4),
     "fx.master.highpass_hz": (20, 400),
     "fx.master.lowpass_hz": (500, 20000),
@@ -261,6 +264,35 @@ def apply_vibes(spec: dict, cue: dict) -> dict:
     return spec
 
 
+# keys outside `parts` that may also be given as a list of options
+_CHOICE_PATHS = (("energy_curve",), ("soundfont",), ("harmony", "voicing"),
+                 ("harmony", "bars_per_chord"))
+
+
+def resolve_choices(spec: dict, labels: tuple) -> dict:
+    """Genre docs may give a list of options for any part setting (e.g.
+    "instrument": ["celesta", "vibraphone"]) and for the keys above; each
+    cue picks one, seeded by (video seed, cue id, cue seed, path), so
+    cues sharing a genre still differ while staying reproducible."""
+    def pick(node: dict, key: str, path: str) -> None:
+        v = node.get(key)
+        if isinstance(v, list):
+            node[key] = (rng.stream(*labels, "choice", path).choice(v)
+                         if v else _default_at(path))
+
+    for pname, part in (spec.get("parts") or {}).items():
+        if isinstance(part, dict):
+            for key in list(part):
+                pick(part, key, f"parts.{pname}.{key}")
+    for path in _CHOICE_PATHS:
+        node = spec
+        for k in path[:-1]:
+            node = node.get(k) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            pick(node, path[-1], ".".join(path))
+    return spec
+
+
 def resolve_cue(video: dict, cue_id: str,
                 live_overrides: dict | None = None) -> tuple[dict, dict, list[str]]:
     """Return (resolved_spec, resolved_cue, warnings) for one cue."""
@@ -283,6 +315,8 @@ def resolve_cue(video: dict, cue_id: str,
     spec = deep_merge(GENRE_DEFAULTS, genre)
     spec = deep_merge(spec, cue.get("overrides") or {})
     spec = deep_merge(spec, live)
+    video_seed = str(video.get("seed", video.get("title", "")))
+    spec = resolve_choices(spec, (video_seed, cue_id, cue.get("seed", "")))
     spec = _sanitize(spec, warnings)
     spec = apply_vibes(spec, cue)
 

@@ -69,11 +69,3 @@ def master_chain(in_wav: Path, out_wav: Path, *, highpass_hz: float,
         fx += ["compand", "0.02,0.20", f"6:-70,-70,-25,-25,0,{-drop:.1f}"]
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     _run([sox, "-D", "-R", in_wav, out_wav, *fx], "sox master chain")
-
-
-def encode_mp3(in_wav: Path, out_mp3: Path, bitrate: str = "256k") -> None:
-    ffmpeg = paths.require_tool("ffmpeg")
-    out_mp3.parent.mkdir(parents=True, exist_ok=True)
-    _run([ffmpeg, "-y", "-loglevel", "error", "-i", in_wav,
-          "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact",
-          "-c:a", "libmp3lame", "-b:a", bitrate, out_mp3], "ffmpeg mp3 encode")

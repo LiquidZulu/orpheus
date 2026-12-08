@@ -89,6 +89,14 @@ input[type=range]::-moz-range-thumb {
 }
 .ctl.changed input[type=range]::-webkit-slider-thumb { background: var(--accent); }
 .ctl.changed input[type=range]::-moz-range-thumb { background: var(--accent); }
+.slider-wrap { position: relative; display: flex; align-items: center; height: 30px; }
+.base-mark {
+  position: absolute; top: 3px; width: 0; height: 0; transform: translateX(-50%);
+  border-left: 4px solid transparent; border-right: 4px solid transparent;
+  border-top: 5px solid var(--dim); pointer-events: none; opacity: 0.8;
+}
+.ctl.changed .base-mark { border-top-color: var(--accent2); opacity: 1; }
+[hidden] { display: none !important; }
 .seedbox { display: flex; gap: 6px; }
 .seedbox input { flex: 1; min-width: 0; }
 
