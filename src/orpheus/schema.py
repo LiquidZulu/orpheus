@@ -123,6 +123,15 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _default_at(dotted: str) -> Any:
+    node: Any = GENRE_DEFAULTS
+    for p in dotted.split("."):
+        if not isinstance(node, dict) or p not in node:
+            return None
+        node = node[p]
+    return node
+
+
 def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
                 warnings: list[str]) -> None:
     node: Any = spec
@@ -135,8 +144,11 @@ def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
     v = node.get(key)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         if v is not None:
-            warnings.append(f"{dotted}: expected a number, got {v!r}; using default")
-            node[key] = None
+            default = _default_at(dotted)
+            fallback = default if isinstance(default, (int, float)) else lo
+            warnings.append(
+                f"{dotted}: expected a number, got {v!r}; using {fallback}")
+            node[key] = fallback
         return
     if v < lo or v > hi:
         warnings.append(f"{dotted}: {v} clamped to [{lo}, {hi}]")

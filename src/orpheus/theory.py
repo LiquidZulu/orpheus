@@ -116,7 +116,12 @@ def parse_roman(symbol: str, root_pc: int, mode: str) -> Chord:
         raise ValueError(f"cannot parse chord symbol '{symbol}'")
     degree = _ROMAN_DEGREES[numeral.upper()]
     scale = mode_scale(mode)
-    chord_root_pc = (root_pc + scale[degree] + accidental) % 12
+    if accidental:
+        # accidentals follow the common convention of being relative to
+        # the MAJOR scale: bVII is pc 10 and bII is pc 1 in any mode
+        chord_root_pc = (root_pc + MODES["major"][degree] + accidental) % 12
+    else:
+        chord_root_pc = (root_pc + scale[degree]) % 12
 
     # default triad: stacked thirds from the scale (diatonic), unless the
     # case of the numeral contradicts it (then force maj/min).
@@ -132,7 +137,7 @@ def parse_roman(symbol: str, root_pc: int, mode: str) -> Chord:
 
     if suffix:
         key = {
-            "7": "min7" if is_lower else ("maj7" if fifth == 7 and third == 4 and degree in (0, 3) and mode in ("major", "ionian", "lydian") else "dom7"),
+            "7": "min7" if is_lower else "dom7",
             "maj7": "maj7",
             "9": "min9" if is_lower else "dom9",
             "maj9": "maj9",

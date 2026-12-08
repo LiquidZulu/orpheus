@@ -89,6 +89,7 @@ def cmd_instruments(args) -> int:
 
 _TEMPLATES = {
     "genre": {
+        "$docs": "LLM authors: run `orpheus prompt genre` for the schema + theory guides (docs/AUTHORING.md, docs/THEORY.md)",
         "orpheus": 1,
         "name": "CHANGE-ME",
         "description": "One line describing the vibe this genre produces.",
@@ -114,6 +115,7 @@ _TEMPLATES = {
                           "compress": 0.35, "pump": 0.0}},
     },
     "video": {
+        "$docs": "LLM authors: run `orpheus prompt video` for the schema guide + current genre catalog",
         "orpheus": 1,
         "title": "CHANGE-ME",
         "seed": "any-string-change-to-reroll-everything",
@@ -140,7 +142,68 @@ def cmd_new(args) -> int:
         json.dump(doc, f, indent=2)
         f.write("\n")
     print(f"created {p}")
-    print(f"edit it (or have your LLM fill it in; see docs/AUTHORING.md)")
+    print(f"to have an LLM fill it in properly, run:  orpheus prompt {kind}")
+    print(f"(that prints a full prompt incl. the schema + theory guides)")
+    return 0
+
+
+_PROMPT_HEADER = {
+    "genre": """\
+You are writing a GENRE DESIGN DOC for orpheus, a deterministic music
+generation engine. Your job: analyse the artist/genre/style the user
+names (from your knowledge of it, or from reference material they
+provide) and distill HOW IT SOUNDS into one JSON document the engine can
+perform. You are not transcribing songs; you are encoding a style's
+statistical fingerprint: mode colors, chord dialect, groove, timbres,
+production character, and how arrangements build.
+
+Follow the two guides below exactly. Use ONLY vocabulary they define
+(mode names, roman-numeral spellings, instrument names, drum styles,
+schema keys). THE THEORY COOKBOOK IS NOT OPTIONAL: ground every choice
+(modes, progressions, harmonic rhythm, swing, activation ladder) in it.
+
+Output: a single JSON object, nothing else. It will be saved as
+genres/<name>.json. Choose a short kebab-case "name" not already taken.
+""",
+    "video": """\
+You are writing a VIDEO CUE SHEET for orpheus, a deterministic music
+generation engine. Your job: read the user's video script/edit notes and
+break the video into music cues — one per emotional section — choosing
+for each an existing genre, a duration in seconds, and vibe macros
+(energy / tension / brightness, each 0..1) that track the narrative.
+
+Prefer vibe macros over overrides; only add "overrides" when a section
+truly needs a departure from its genre (e.g. drop drums for a eulogy).
+Keep energy <= 0.5 wherever narration must stay intelligible. Use the
+schema reference below; the "notes" field is for the human editor.
+
+Output: a single JSON object, nothing else. It will be saved as
+videos/<name>.json.
+""",
+}
+
+
+def cmd_prompt(args) -> int:
+    docs = paths.root() / "docs"
+    sections = [_PROMPT_HEADER[args.kind]]
+    if args.kind == "video":
+        lines = ["## Available genres (use these exact names)\n"]
+        for f in sorted(paths.genres_dir().glob("*.json")):
+            try:
+                d = schema.load_json(f)
+                lines.append(f"- `{f.stem}`: {d.get('description', '(no description)')}")
+            except ValueError:
+                continue
+        sections.append("\n".join(lines) + "\n")
+    else:
+        taken = ", ".join(sorted(f.stem for f in paths.genres_dir().glob("*.json")))
+        if taken:
+            sections.append(f"Already-taken genre names: {taken}\n")
+    for doc in ("AUTHORING.md",) if args.kind == "video" else ("AUTHORING.md", "THEORY.md"):
+        p = docs / doc
+        if p.exists():
+            sections.append(f"\n{'=' * 60}\n{p.read_text(encoding='utf-8')}")
+    print("\n".join(sections))
     return 0
 
 
@@ -174,6 +237,12 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("kind", choices=["genre", "video"])
     n.add_argument("name")
     n.set_defaults(fn=cmd_new)
+
+    p = sub.add_parser(
+        "prompt",
+        help="print a ready-to-paste LLM prompt for authoring a doc")
+    p.add_argument("kind", choices=["genre", "video"])
+    p.set_defaults(fn=cmd_prompt)
 
     args = ap.parse_args(argv)
     try:

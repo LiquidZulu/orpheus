@@ -56,11 +56,26 @@ or two. The history list lets you A/B takes. **Save to doc** writes your
 dial changes back into the video JSON as cue `overrides`, so renders from
 the CLI reproduce exactly what you heard.
 
-### Writing docs with an LLM
+### Writing docs with an LLM — start here
 
-Point any LLM at `docs/AUTHORING.md`. It explains both schemas, the roman
-numeral chord language, all instrument/drum-style names, and how to
-translate a reference artist or a video script into docs.
+**Don't hand-write prompts.** orpheus generates them:
+
+```sh
+orpheus prompt genre | wl-copy    # or xclip -sel clip
+orpheus prompt video | wl-copy
+```
+
+`prompt genre` emits a complete, self-contained prompt for any LLM:
+instructions, the full schema reference (`docs/AUTHORING.md`) **and the
+music-theory cookbook** (`docs/THEORY.md`) that teaches it to translate
+"how an artist sounds" into modes, chord dialects, groove and production
+values the engine understands. Paste it, add "make a genre doc for
+<artist/style>", save the JSON it returns into `genres/`.
+
+`prompt video` does the same for cue sheets and automatically embeds your
+current genre catalog, so the LLM only picks from genres that exist.
+
+Then: `orpheus check genres/<new>.json` before rendering.
 
 ### Determinism dials
 

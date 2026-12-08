@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import time
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from . import audio, paths, schema, synth, textures
 from .composer import compose
 from .midi import write_midi
 
-SYNTH_GAIN = 0.5
+SYNTH_GAIN = 0.35  # conservative: dense stems must never clip inside fluidsynth
 PUMP_TARGETS = {"pad", "chords", "arp"}
 
 

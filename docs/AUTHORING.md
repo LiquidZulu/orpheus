@@ -1,5 +1,12 @@
 # Authoring orpheus documents
 
+> **If you are an LLM writing a genre doc:** this file defines *what the
+> schema accepts*; its companion `docs/THEORY.md` defines *how to choose
+> well* (mode colors, progression dialects, groove, production mapping).
+> Read both. Humans: never assemble these by hand — `orpheus prompt
+> genre` / `orpheus prompt video` prints a complete paste-ready prompt
+> with both guides embedded.
+
 This guide is written for an LLM (or a human) producing orpheus input
 documents. There are two document types, both plain JSON:
 
@@ -179,7 +186,10 @@ foreground montage music ≈ -15.
 
 ## Translating a reference artist/genre into a doc
 
-When analysing reference tracks, map what you hear onto the schema:
+The detailed vocabulary for this — mode emotional colors, progression
+dialects per genre family, groove/production mappings — is in
+`docs/THEORY.md`; use it. The short version, mapping what you hear onto
+the schema:
 
 - Tempo and whether the hats swing → `tempo`, `swing`, `drums.style`.
 - The 2-4 chords that loop, as roman numerals in the song's key →

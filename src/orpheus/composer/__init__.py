@@ -7,7 +7,7 @@ labeled rng streams derived from (video seed, cue id, cue seed).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .. import gm, rng, theory
 from ..midi import Note
