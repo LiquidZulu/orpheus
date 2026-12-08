@@ -49,7 +49,9 @@ def stem_reverb(in_wav: Path, out_wav: Path, amount: float) -> None:
     reverberance = round(min(1.0, max(0.0, amount)) * 70)
     room = round(40 + min(1.0, max(0.0, amount)) * 50)
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    _run([sox, in_wav, out_wav,
+    # -D -R: no dither, repeatable randomness — sox's default dither is
+    # seeded from the clock and would break byte-determinism
+    _run([sox, "-D", "-R", in_wav, out_wav,
           "reverb", reverberance, "50", room, "100", "12", "0"],
          "sox reverb")
 
@@ -66,7 +68,7 @@ def master_chain(in_wav: Path, out_wav: Path, *, highpass_hz: float,
         drop = 8.0 * compress
         fx += ["compand", "0.02,0.20", f"6:-70,-70,-25,-25,0,{-drop:.1f}"]
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    _run([sox, in_wav, out_wav, *fx], "sox master chain")
+    _run([sox, "-D", "-R", in_wav, out_wav, *fx], "sox master chain")
 
 
 def encode_mp3(in_wav: Path, out_mp3: Path, bitrate: str = "256k") -> None:

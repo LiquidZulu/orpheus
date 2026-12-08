@@ -9,7 +9,7 @@ in
       sox
       ffmpeg
       soundfont-fluid
-      soundfont-generaluser
+      soundfont-generaluser-gs
     ];
 
     shellHook = ''
@@ -17,6 +17,6 @@ in
       export PYTHONPATH="$PWD/src''${PYTHONPATH:+:$PYTHONPATH}"
       export PATH="$PWD/bin:$PATH"
       export ORPHEUS_SF2_FLUID="${pkgs.soundfont-fluid}/share/soundfonts/FluidR3_GM2-2.sf2"
-      export ORPHEUS_SF2_GENERALUSER="${pkgs.soundfont-generaluser}/share/soundfonts/GeneralUser-GS.sf2"
+      export ORPHEUS_SF2_GENERALUSER="${pkgs.soundfont-generaluser-gs}/share/soundfonts/GeneralUser-GS.sf2"
     '';
   }
