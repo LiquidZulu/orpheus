@@ -95,7 +95,14 @@ function buildControl(item) {
     val.className = "val";
     input.addEventListener("input", () => { val.textContent = fmt(+input.value); });
     input.addEventListener("change", () => commit(+input.value));
-    wrap.appendChild(input);
+    // marker above the track showing the doc's (initial) value
+    const track = document.createElement("div");
+    track.className = "slider-wrap";
+    const mark = document.createElement("div");
+    mark.className = "base-mark";
+    track.appendChild(mark);
+    track.appendChild(input);
+    wrap.appendChild(track);
     wrap.appendChild(val);
   } else if (item.type === "toggle") {
     const input = document.createElement("input");
@@ -154,6 +161,20 @@ function refreshControls() {
     const select = wrap.querySelector("select");
     const val = wrap.querySelector(".val");
     if (input && value !== undefined) { input.value = value; if (val) val.textContent = fmt(value); }
+    const mark = wrap.querySelector(".base-mark");
+    if (mark) {
+      const base = state.base[path];
+      const lo = +input.min, hi = +input.max;
+      if (typeof base === "number" && hi > lo) {
+        const frac = Math.min(1, Math.max(0, (base - lo) / (hi - lo)));
+        // thumb is 14px wide, so its centre travels from 7px to (width - 7px)
+        mark.style.left = `calc(7px + (100% - 14px) * ${frac})`;
+        mark.title = `doc value: ${fmt(base)}`;
+        mark.hidden = false;
+      } else {
+        mark.hidden = true;
+      }
+    }
     if (check) check.checked = !!value;
     if (text) text.value = value || "";
     if (select && value !== undefined) select.value = String(value);
