@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-SR = 44100
+from .constants import SR
 
 
 def read_wav(path) -> np.ndarray:

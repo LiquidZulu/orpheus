@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from . import paths
-from .audio import SR
+from .constants import SR
 
 
 class RenderError(RuntimeError):

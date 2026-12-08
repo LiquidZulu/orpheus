@@ -75,6 +75,14 @@ def cmd_list(args) -> int:
     print("soundfonts:")
     for name, p in paths.soundfonts().items():
         print(f"  {name:20s} {p}")
+    from . import backends
+    if backends.aux_available():
+        patches = sorted(f.stem for f in backends.patch_dir().glob("*.js"))
+        print(f"aux backend: installed ({len(patches)} patches: "
+              + (", ".join(patches) or "none") + ")")
+    else:
+        print("aux backend: not installed (optional; see docs/AUX.md) — "
+              "GM instruments used everywhere")
     return 0
 
 

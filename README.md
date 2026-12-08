@@ -85,6 +85,16 @@ Then: `orpheus check genres/<new>.json` before rendering.
   notes, because each musical decision draws from its own named RNG
   stream.
 
+### Optional: auxlang backend
+
+If you have access to [auxlang](https://aux.ldlework.com) (text-based
+modular synthesis), orpheus can render any stem through an aux patch
+instead of GM soundfonts — real synth basses, synthesized drums, tape
+fx. Drop the renderer into `aux/` (gitignored) or set
+`ORPHEUS_AUX_RENDER`; genre docs opt in per-part with `aux_patch` and
+fall back to their GM `instrument` for everyone else. Contract and
+details: `docs/AUX.md`.
+
 ## Layout
 
 ```

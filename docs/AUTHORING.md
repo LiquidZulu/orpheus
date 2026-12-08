@@ -141,6 +141,7 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 |---|---|
 | `enabled` | hard on/off |
 | `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`) |
+| `aux_patch` | *optional*: name of an auxlang patch (`aux/patches/<name>.js`) used instead of the GM instrument when the optional aux backend is installed (docs/AUX.md). Always set a sensible GM `instrument` too — it is the universal fallback. Omit this key unless the user says aux patches exist |
 | `octave` | centre octave (bass 1-2, chords 3-4, melody 5) |
 | `velocity` | 1-127 base loudness into the synth |
 | `gain` | 0-1.5 mix level of the stem |

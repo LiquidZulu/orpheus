@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 soundfonts/*.sf2
 soundfonts/*.sf3
+aux/*
+!aux/README.md

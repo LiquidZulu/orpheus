@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, paths, schema, synth, textures
+from . import audio, backends, paths, schema, synth, textures
 from .composer import compose
 from .midi import write_midi
 
@@ -50,33 +50,66 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
         d.mkdir(parents=True, exist_ok=True)
 
     # --- stems -------------------------------------------------------------
+    aux_ok = backends.aux_available()
     stem_files: list[tuple[str, Path, float]] = []  # (name, wav, gain)
     stem_meta: dict[str, dict] = {}
     cache_hits = 0
     for stem in comp.stems:
-        midi_tmp = tmp_dir / f"{cue_id}-{stem.name}.mid"
-        midi_bytes = write_midi(
-            midi_tmp, stem.notes, comp.bpm,
-            program=stem.program, channel=stem.channel, tail_beats=8.0)
-        key = _h(paths.ENGINE_VERSION, "stem", midi_bytes, sf2,
-                 SYNTH_GAIN, round(stem.reverb, 4))
-        wav = stem_dir / f"{key}.wav"
-        was_cached = wav.exists()
-        if was_cached:
-            cache_hits += 1
-        else:
-            raw = tmp_dir / f"{key}-raw.wav"
-            synth.render_midi(midi_tmp, sf2, raw, gain=SYNTH_GAIN)
-            if stem.reverb > 0.01:
-                synth.stem_reverb(raw, wav, stem.reverb)
-                raw.unlink(missing_ok=True)
+        part = spec["parts"].get(stem.name, {})
+        patch_name = str(part.get("aux_patch", "") or "")
+        patch_file = backends.resolve_patch(patch_name) if patch_name else None
+        use_aux = bool(patch_file) and aux_ok
+        if patch_name and not use_aux:
+            why = ("aux backend not installed" if not aux_ok
+                   else f"patch '{patch_name}' not found in aux/patches/")
+            warnings.append(
+                f"{stem.name}: aux_patch requested but {why}; "
+                f"using GM '{part.get('instrument', '?')}'")
+
+        if use_aux:
+            job = backends.build_job(
+                patch_name, stem.notes, comp.bpm,
+                duration_s=cue["duration"], tail_s=4.0,
+                is_drums=stem.is_drums)
+            key = _h(paths.ENGINE_VERSION, "aux-stem", job,
+                     patch_file.read_bytes(), round(stem.reverb, 4))
+            wav = stem_dir / f"{key}.wav"
+            was_cached = wav.exists()
+            if was_cached:
+                cache_hits += 1
             else:
-                raw.replace(wav)
+                raw = tmp_dir / f"{key}-raw.wav"
+                backends.render_stem_aux(job, raw, tmp_dir)
+                if stem.reverb > 0.01:
+                    synth.stem_reverb(raw, wav, stem.reverb)
+                    raw.unlink(missing_ok=True)
+                else:
+                    raw.replace(wav)
+        else:
+            midi_tmp = tmp_dir / f"{cue_id}-{stem.name}.mid"
+            midi_bytes = write_midi(
+                midi_tmp, stem.notes, comp.bpm,
+                program=stem.program, channel=stem.channel, tail_beats=8.0)
+            key = _h(paths.ENGINE_VERSION, "stem", midi_bytes, sf2,
+                     SYNTH_GAIN, round(stem.reverb, 4))
+            wav = stem_dir / f"{key}.wav"
+            was_cached = wav.exists()
+            if was_cached:
+                cache_hits += 1
+            else:
+                raw = tmp_dir / f"{key}-raw.wav"
+                synth.render_midi(midi_tmp, sf2, raw, gain=SYNTH_GAIN)
+                if stem.reverb > 0.01:
+                    synth.stem_reverb(raw, wav, stem.reverb)
+                    raw.unlink(missing_ok=True)
+                else:
+                    raw.replace(wav)
         stem_files.append((stem.name, wav, stem.gain))
         stem_meta[stem.name] = {
             "file": str(wav.relative_to(paths.build_dir())),
             "notes": len(stem.notes), "gain": stem.gain,
             "program": stem.program, "cached": was_cached,
+            "backend": "aux" if use_aux else "fluidsynth",
         }
 
     # --- mix key covers everything downstream of the stems ------------------
