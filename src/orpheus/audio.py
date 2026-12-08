@@ -57,6 +57,35 @@ def write_wav(path, x: np.ndarray, width: int = 3) -> None:
             w.writeframes(i.view(np.uint8).reshape(-1, 4)[:, :3].tobytes())
 
 
+def active_rms(x: np.ndarray, window_s: float = 0.5, floor_db: float = 30.0) -> float:
+    """RMS over the windows where the stem is actually playing (within
+    `floor_db` of its loudest window), so long rests don't skew the level."""
+    mono = x.mean(axis=1) if x.ndim == 2 else x
+    w = max(1, int(window_s * SR))
+    n = len(mono) // w * w
+    if n == 0:
+        return 0.0
+    r = np.sqrt(np.mean(np.square(mono[:n].reshape(-1, w), dtype=np.float64), axis=1))
+    top = float(r.max())
+    if top <= 0.0:
+        return 0.0
+    act = r[r >= top * 10 ** (-floor_db / 20)]
+    return float(np.sqrt(np.mean(np.square(act))))
+
+
+def match_level_gain(x: np.ndarray, reference: np.ndarray) -> float:
+    """Gain that brings `x` to the active loudness of `reference`, limited so
+    the result never clips (peak <= -1 dBFS). 1.0 if either is silent."""
+    lx, lr = active_rms(x), active_rms(reference)
+    if lx <= 1e-9 or lr <= 1e-9:
+        return 1.0
+    g = lr / lx
+    peak = float(np.max(np.abs(x))) if x.size else 0.0
+    if peak > 0.0:
+        g = min(g, 0.891 / peak)
+    return g
+
+
 def mix(stems: list[tuple[np.ndarray, float]], length: int) -> np.ndarray:
     out = np.zeros((length, 2), dtype=np.float32)
     for x, gain in stems:
