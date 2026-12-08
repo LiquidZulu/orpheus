@@ -103,5 +103,6 @@ videos/        per-video cue sheets
 soundfonts/    drop extra .sf2 files here, refer to them by filename
 src/orpheus/   the engine (pure python + numpy, zero pip deps)
 build/         rendered audio + cache (gitignored)
-docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans)
+docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans),
+               styles/ (per-artist styleguides behind genre docs)
 ```

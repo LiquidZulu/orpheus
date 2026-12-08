@@ -1,0 +1,47 @@
+{
+  "orpheus": 1,
+  "name": "lemmino-lift",
+  "description": "LEMMiNO-style lydian wonder: floating pads, piano/harp arpeggios, reverbed lead, plucked or glassy arps, sub bass, big half-time drums at peaks. Reflection, clarity, payoffs, outros.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 70, "max": 104},
+  "swing": 0.5,
+  "key": {"roots": ["A#", "G#", "D#", "F", "C", "D"], "modes": ["lydian", "major"]},
+  "energy_curve": ["arc_break", "arc"],
+  "harmony": {
+    "progressions": [
+      ["Imaj7", "II", "Imaj7", "II"],
+      ["I", "II", "vi", "V"],
+      ["vi", "V", "II", "I"],
+      ["I", "iii", "vi", "II"],
+      ["I", "V", "vi", "iii"],
+      ["vi", "II", "I", "V"],
+      ["I", "II", "iii", "II"],
+      ["vi", "iii", "II", "V"]
+    ],
+    "bars_per_chord": [2, 2, 1],
+    "extensions": 0.4,
+    "voicing": "open",
+    "contrast": 0.7
+  },
+  "parts": {
+    "pad": {"instrument": ["halo_pad", "warm_pad", "new_age_pad", "choir_aahs"], "octave": 3, "velocity": 50, "gain": 0.55, "reverb": 0.65, "activation": 0.0},
+    "chords": {"instrument": ["acoustic_grand_piano", "orchestral_harp", "electric_piano_1"], "octave": 4, "pattern": ["arpeggio", "arpeggio", "strum", "sustained"], "velocity": 54, "humanize": 0.012, "gain": 0.6, "reverb": 0.55, "activation": 0.15},
+    "bass": {"instrument": "synth_bass_2", "aux_patch": "lemmino-sub", "octave": 1, "pattern": ["root", "root_fifth"], "velocity": 82, "humanize": 0.0, "gain": 0.85, "reverb": 0.0, "activation": 0.3},
+    "melody": {"instrument": ["acoustic_grand_piano", "celesta", "string_ensemble_1", "voice_oohs"], "octave": 5, "density": [0.3, 0.35, 0.45], "rest": 0.4, "motif_bars": [2, 2, 4], "variation": 0.45, "range": 14, "velocity": 64, "humanize": 0.015, "gain": 0.8, "reverb": 0.6, "activation": 0.45},
+    "arp": {"enabled": true, "instrument": ["square_lead", "celesta"], "aux_patch": ["lemmino-pluck", "lemmino-glass"], "octave": 5, "rate": ["8th", "16th"], "span": 12, "pattern": ["updown", "up", "skip", "pedal"], "variation": 0.6, "velocity": 44, "humanize": 0.0, "gain": 0.75, "reverb": 0.45, "activation": 0.5},
+    "drums": {"style": ["half_time", "half_time", "downtempo"], "aux_patch": "lemmino-kit", "intensity": 0.6, "humanize": 0.005, "fills": 0.3, "gain": 0.85, "reverb": 0.45, "activation": 0.6},
+    "texture": {"type": "none", "gain": 0.0}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 28,
+      "lowpass_hz": 11000,
+      "reverb": 0.45,
+      "compress": 0.4,
+      "saturation": 0.12,
+      "wow_flutter": 0.0,
+      "pump": 0.2
+    }
+  },
+  "mix": {"master_gain": 0.9, "target_rms_db": -15}
+}
