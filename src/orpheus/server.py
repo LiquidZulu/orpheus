@@ -187,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
         if not str(f).startswith(str(paths.build_dir().resolve())) or not f.exists():
             return self.send_error(404)
         data = f.read_bytes()
-        ctype = "audio/mpeg" if f.suffix == ".mp3" else "audio/wav"
+        ctype = "audio/wav"
         rng_header = self.headers.get("Range")
         start, end = 0, len(data) - 1
         status = 200
@@ -230,7 +230,6 @@ class Handler(BaseHTTPRequestHandler):
                 manifest = pipeline.render_cue(video, payload["cue"], overrides)
             spec, cue, _ = schema.resolve_cue(video, payload["cue"], overrides)
             manifest["audio_url"] = "/audio/" + manifest["wav"]
-            manifest["mp3_url"] = "/audio/" + manifest["mp3"]
             manifest["resolved"] = _strip_private(spec)
             _json_response(self, manifest)
         except Exception as e:

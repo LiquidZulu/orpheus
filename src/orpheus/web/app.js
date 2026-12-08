@@ -246,7 +246,7 @@ async function render() {
     setStatus(`done in ${secs}s (${manifest.stem_cache_hits} cached stems)`);
     showManifest(manifest);
     pushHistory(manifest);
-    playUrl(manifest.mp3_url);
+    playUrl(manifest.audio_url);
     showWarnings(manifest.warnings);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
@@ -278,7 +278,7 @@ function pushHistory(m) {
   const diff = Object.entries(state.overrides)
     .map(([k, v]) => `${k.split(".").pop()}=${fmt(v)}`).join(" ") || "doc values";
   state.history.unshift({
-    url: m.mp3_url, label: `${m.bpm}bpm ${m.key} — ${diff}`, key: m.mix_key,
+    url: m.audio_url, label: `${m.bpm}bpm ${m.key} — ${diff}`, key: m.mix_key,
   });
   state.history = state.history.slice(0, 10);
   const ol = $("#history");

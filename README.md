@@ -18,7 +18,7 @@ Same docs + same seeds ⇒ byte-identical audio, every time.
                 │
          fx + mixdown           sox / numpy: reverb, pump, vinyl, master
                 │
-       build/<video>/<cue>.wav + .mp3
+       build/<video>/<cue>.wav
 ```
 
 ## Setup (one-time)

@@ -140,7 +140,6 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
     }
     mix_key = _h(paths.ENGINE_VERSION, "mix", json.dumps(mix_params, sort_keys=True))
     final_wav = mix_dir / f"{mix_key}.wav"
-    final_mp3 = mix_dir / f"{mix_key}.mp3"
 
     if not final_wav.exists():
         # mixdown
@@ -198,14 +197,11 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
         audio.write_wav(final_wav, x)
         premaster.unlink(missing_ok=True)
         mastered.unlink(missing_ok=True)
-    if not final_mp3.exists():
-        synth.encode_mp3(final_wav, final_mp3)
 
     return {
         "video": video.get("title", ""),
         "cue": cue_id,
         "wav": str(final_wav.relative_to(paths.build_dir())),
-        "mp3": str(final_mp3.relative_to(paths.build_dir())),
         "mix_key": mix_key,
         "duration": cue["duration"],
         "bpm": comp.bpm,
@@ -225,7 +221,7 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
 def render_video(video_name: str, cue_id: str | None = None,
                  out_dir: Path | None = None, progress=print) -> list[dict]:
     """CLI entry: render all (or one) cue(s) and copy results to
-    build/<video>/<cue>.{wav,mp3} plus a manifest.json."""
+    build/<video>/<cue>.wav plus a manifest.json."""
     video = schema.load_video(video_name)
     title = str(video.get("title") or Path(video_name).stem)
     out = out_dir or (paths.build_dir() / _safe(title))
@@ -239,11 +235,9 @@ def render_video(video_name: str, cue_id: str | None = None,
         cid = cue["id"]
         progress(f"  rendering cue '{cid}' ...")
         m = render_cue(video, cid)
-        for ext in ("wav", "mp3"):
-            src = paths.build_dir() / m[ext]
-            dst = out / f"{_safe(cid)}.{ext}"
-            dst.write_bytes(src.read_bytes())
-            m[ext + "_out"] = str(dst)
+        dst = out / f"{_safe(cid)}.wav"
+        dst.write_bytes((paths.build_dir() / m["wav"]).read_bytes())
+        m["wav_out"] = str(dst)
         manifests.append(m)
         progress(f"    -> {out / (_safe(cid) + '.wav')}  "
                  f"[{m['bpm']} bpm, {m['key']}, {m['render_seconds']}s render]")

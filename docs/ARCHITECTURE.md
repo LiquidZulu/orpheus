@@ -26,7 +26,7 @@ pipeline mix             numpy: gains, sidechain pump, textures,
                          saturation, wow/flutter
 synth.master_chain       sox: highpass, lowpass, glue reverb, compand
 audio.normalize/trim     RMS target, soft limit, exact-duration trim with
-                         reverb tail, fades → 24-bit WAV + bitexact MP3
+                         reverb tail, fades → 24-bit WAV
 ```
 
 ## Determinism
@@ -36,8 +36,8 @@ audio.normalize/trim     RMS target, soft limit, exact-duration trim with
   harmony, etc. never share state, so re-rolling one leaves the rest
   untouched, and mix dials never affect notes.
 - Textures use seeded `numpy` PCG64 streams.
-- fluidsynth and sox are deterministic for fixed inputs; MP3 encoding is
-  passed `-fflags +bitexact`.
+- fluidsynth and sox are deterministic for fixed inputs (sox needs
+  `-D -R`: no clock-seeded dither).
 
 ## Caching
 
