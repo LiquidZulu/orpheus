@@ -21,10 +21,10 @@
   "parts": {
     "chords": {"instrument": "polysynth_pad", "octave": 4, "pattern": "pulse", "velocity": 62, "gain": 0.7, "reverb": 0.25, "activation": 0.2},
     "pad": {"instrument": "sweep_pad", "octave": 3, "velocity": 46, "gain": 0.4, "reverb": 0.5, "activation": 0.0},
-    "bass": {"instrument": "synth_bass_1", "octave": 2, "pattern": "pulse", "velocity": 88, "gain": 1.0, "activation": 0.15},
-    "melody": {"instrument": "saw_lead", "octave": 5, "density": 0.55, "rest": 0.3, "motif_bars": 2, "variation": 0.4, "range": 14, "velocity": 74, "gain": 0.65, "reverb": 0.35, "activation": 0.5},
+    "bass": {"instrument": "synth_bass_1", "aux_patch": "analog-bass", "octave": 2, "pattern": "pulse", "velocity": 88, "gain": 1.0, "activation": 0.15},
+    "melody": {"instrument": "saw_lead", "aux_patch": "analog-lead", "octave": 5, "density": 0.55, "rest": 0.3, "motif_bars": 2, "variation": 0.4, "range": 14, "velocity": 74, "gain": 0.65, "reverb": 0.35, "activation": 0.5},
     "arp": {"enabled": true, "instrument": "square_lead", "octave": 5, "rate": "16th", "span": 12, "pattern": "updown", "velocity": 50, "gain": 0.42, "reverb": 0.3, "activation": 0.6},
-    "drums": {"style": "four_floor", "intensity": 0.8, "humanize": 0.008, "fills": 0.45, "gain": 1.0, "reverb": 0.08, "activation": 0.25},
+    "drums": {"style": "four_floor", "aux_patch": "analog-kit", "intensity": 0.8, "humanize": 0.008, "fills": 0.45, "gain": 1.0, "reverb": 0.08, "activation": 0.25},
     "texture": {"type": "none", "gain": 0.0}
   },
   "fx": {

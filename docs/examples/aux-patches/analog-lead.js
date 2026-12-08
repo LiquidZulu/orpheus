@@ -1,0 +1,11 @@
+// Soft square lead with tape echo.
+tempo(job.bpm)
+const s = seq(notes)
+const env = s.gate.adsr(0.01, 0.12, 0.6, 0.25)
+s.sqr()
+  .lpf(96, 0.15)
+  .mul(env)
+  .mul(s.vel)
+  .tape({ time: 0.375, feedback: 0.3, mix: 0.25 })
+  .gain(0.4)
+  .out()

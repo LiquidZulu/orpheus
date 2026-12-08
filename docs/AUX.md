@@ -29,15 +29,29 @@ Add `aux_patch` next to any part's instrument:
 
 ## Installing the backend
 
-Either:
+The renderer is `@auxlang/cli` in the auxlang repo (branch
+`headless-render-cli` until merged). Wire it up:
 
-1. Put the renderer at `aux/render` (executable) in the repo — the
-   whole `aux/` directory is gitignored except its README, so private
-   code never leaks into the repo; or
-2. Set `ORPHEUS_AUX_RENDER="node /path/to/aux-render.mjs"` (any
-   command; first token resolved on PATH).
+```sh
+# in the auxlang repo
+npx pnpm install && npx pnpm --filter @auxlang/cli build
 
-Patches go in `aux/patches/<name>.js`. Check status with `orpheus list`.
+# in this repo
+mkdir -p aux/patches
+cat > aux/render <<'EOF'
+#!/usr/bin/env bash
+exec node /path/to/auxlang/apps/cli/bin/aux-render.js "$@"
+EOF
+chmod +x aux/render
+cp docs/examples/aux-patches/*.js aux/patches/   # starter patches
+```
+
+(Equivalently, set `ORPHEUS_AUX_RENDER="node /path/to/aux-render.js"`
+instead of creating `aux/render`.) The whole `aux/` directory is
+gitignored except its README, so nothing private leaks into the repo.
+Patches go in `aux/patches/<name>.js`; tracked starter patches live in
+`docs/examples/aux-patches/` (a filtered-saw bass, a tape-echo lead,
+and a synthesized GM-key drum kit). Check status with `orpheus list`.
 
 ## Renderer contract (for the aux side)
 
@@ -78,10 +92,22 @@ with `ORPHEUS_AUX_PATCH_DIR` in the environment pointing at
   its own voices and may ignore unknown keys.
 - `vel` is 0..1. Patches should treat it as both level and, where it
   fits the sound, timbre (filter opening etc.).
-- A natural patch shape: a module that exports
-  `(notes, {bpm, isDrums}) => chain` where the adapter schedules the
-  note list onto the patch's voices (auxlang's `seq`/`voices`
-  machinery, or direct gate/pitch signals) and `.out()`s the result.
+- The patch is plain auxlang source with three extra bindings in scope:
+  `job` (the parsed job), `notes` (the note list as a pattern — poly
+  lanes, exact micro-timing, a `vel` record field) and `notesWhere(fn)`
+  (a sub-pattern of matching notes, e.g. one GM drum key). A melodic
+  stem patch:
+
+  ```js
+  tempo(job.bpm)
+  const s = seq(notes)
+  s.saw().lpf(90, 0.25)
+    .mul(s.gate.adsr(0.004, 0.08, 0.6, 0.15)).mul(s.vel)
+    .gain(0.5).out()
+  ```
+
+  See `docs/examples/aux-patches/` for working bass/lead/drum-kit
+  patches, and the CLI's own README (`apps/cli` in the auxlang repo).
 
 ### Hard requirements
 

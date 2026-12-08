@@ -1,0 +1,11 @@
+// Fat filtered saw bass: velocity opens the filter.
+tempo(job.bpm)
+const s = seq(notes)
+const env = s.gate.adsr(0.004, 0.09, 0.55, 0.12)
+const cutoff = s.vel.scale(0, 1, 60, 92)
+s.saw()
+  .lpf(cutoff, 0.3)
+  .mul(env)
+  .mul(s.vel.scale(0, 1, 0.4, 1))
+  .gain(0.55)
+  .out()
