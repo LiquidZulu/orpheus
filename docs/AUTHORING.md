@@ -1,0 +1,195 @@
+# Authoring orpheus documents
+
+This guide is written for an LLM (or a human) producing orpheus input
+documents. There are two document types, both plain JSON:
+
+1. **Genre doc** (`genres/<name>.json`) — a reusable sound palette
+   describing *how a style sounds*: instruments, tempo range, chord
+   progressions, drum style, effects. Written once per genre/artist by
+   analysing reference tracks.
+2. **Video doc** (`videos/<name>.json`) — a cue sheet for one video:
+   which genre each music cue uses, how long it runs, and its vibe.
+   Written from the video's script/edit.
+
+Everything is deterministic: the same documents and seeds always produce
+byte-identical audio. To get a different take of a cue, change its `seed`.
+
+Workflow:
+
+```
+orpheus new genre <name>     # scaffold a genre doc
+orpheus new video <name>     # scaffold a video doc
+orpheus check genres/x.json videos/y.json   # validate before rendering
+orpheus render <video-name>  # render all cues to build/<video>/
+orpheus serve                # human tweaks dials at http://localhost:7700
+```
+
+Unknown or out-of-range values are clamped with warnings, not errors, but
+run `orpheus check` and fix warnings.
+
+---
+
+## Video doc schema
+
+```json
+{
+  "orpheus": 1,
+  "title": "my-video",
+  "seed": "any-string",
+  "cues": [
+    {
+      "id": "cold-open",
+      "genre": "night-tension",
+      "duration": 75,
+      "energy": 0.35,
+      "tension": 0.7,
+      "brightness": 0.3,
+      "seed": "",
+      "notes": "free text for humans; ignored by the engine",
+      "overrides": {}
+    }
+  ]
+}
+```
+
+- `seed` (video level): changing it re-rolls every cue.
+- `id`: unique per video. Output file becomes `build/<title>/<id>.wav`.
+- `genre`: a file name from `genres/` (without `.json`).
+- `duration`: seconds. The engine bends tempo slightly so the piece ends
+  *exactly* on this length with a musical resolution when possible.
+- Vibe macros, all 0..1 — this is the main interface, prefer these over
+  overrides:
+  - `energy`: calm bed → full arrangement. Controls tempo placement in
+    the genre's range, which parts play, note density, drum busyness.
+  - `tension`: relaxed → dark/unsettled. Picks darker modes from the
+    genre's list and adds chromatic movement.
+  - `brightness`: muffled/warm → open/airy. Scales the master lowpass.
+- `seed` (cue level): re-roll just this cue.
+- `overrides`: a partial genre doc, deep-merged over the genre. Use
+  sparingly — e.g. `{"parts": {"drums": {"style": "half_time"}}}`.
+
+Guidance when converting a script into cues: one cue per emotional
+section of the essay; keep `energy` ≤ 0.5 for narration beds (melody and
+busy drums stay out of the voice's way); save `energy` ≥ 0.7 for montages
+and payoffs; use `tension` to track the argument's stakes, not loudness.
+
+---
+
+## Genre doc schema
+
+All keys optional — omitted ones take the defaults shown here. Only
+describe what defines the style.
+
+```json
+{
+  "orpheus": 1,
+  "name": "my-genre",
+  "description": "one line",
+  "soundfont": "generaluser",
+  "tempo": {"min": 72, "max": 96},
+  "swing": 0.5,
+  "key": {"roots": ["C"], "modes": ["minor"]},
+  "energy_curve": "arc",
+  "harmony": {
+    "progressions": [["i7", "VI", "III", "VII"]],
+    "bars_per_chord": 2,
+    "extensions": 0.5,
+    "voicing": "close"
+  },
+  "parts": { ... },
+  "fx": {"master": { ... }},
+  "mix": {"master_gain": 0.9, "target_rms_db": -17.0}
+}
+```
+
+### Top level
+
+| key | meaning |
+|---|---|
+| `soundfont` | `"generaluser"` (default, balanced GM set), `"fluid"` (FluidR3, brighter), or a name of any `.sf2` dropped into `soundfonts/` |
+| `tempo` | bpm range; the cue's `energy` picks a point inside it |
+| `swing` | 0.5 = straight, 0.58 = lazy hip-hop, 0.66 = full triplet shuffle (max 0.75) |
+| `key.roots` | note names the engine may choose from: `C C# Db D ... B` |
+| `key.modes` | from: `major ionian minor aeolian dorian phrygian lydian mixolydian harmonic_minor melodic_minor`. Cue `tension` picks darker ones from this list |
+| `energy_curve` | `arc` (intro→build→peak→outro), `flat`, `rise`, `fall` |
+
+### Harmony
+
+- `progressions`: a pool of roman-numeral progressions; one is picked per
+  cue (seeded). Lower case = minor chord, upper = major, prefix `b`/`#`
+  borrows roots, suffixes: `7 maj7 9 maj9 6 add9 dim dim7 m7b5 aug sus2
+  sus4 5`. Examples: `["i7","iv7","VII7","III7"]`, `["I","V","vi","IV"]`,
+  `["i","i","bII","i"]`.
+- `bars_per_chord`: 1-4. Slower harmonic rhythm = calmer.
+- `extensions` 0..1: chance of adding 7ths to plain triads.
+- `voicing`: `close`, `open` (spread), `shell` (sparse jazz).
+- The final chord of every cue is forced to the tonic so cues resolve.
+
+### Parts
+
+Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
+`texture`. Common keys on each (except texture):
+
+| key | meaning |
+|---|---|
+| `enabled` | hard on/off |
+| `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`) |
+| `octave` | centre octave (bass 1-2, chords 3-4, melody 5) |
+| `velocity` | 1-127 base loudness into the synth |
+| `gain` | 0-1.5 mix level of the stem |
+| `reverb` | 0-1 per-stem reverb send |
+| `activation` | 0-1: the stem only plays when the moment-to-moment energy (cue `energy` × section curve) reaches this. Low = always present, high = only at peaks. This is how arrangements build |
+| `humanize` | 0-0.1 timing/velocity looseness |
+
+Part-specific keys:
+
+- `chords.pattern`: `sustained`, `stabs` (offbeat comps), `pulse`
+  (8th-note chugs), `arpeggio`, `strum`.
+- `bass.pattern`: `root`, `root_fifth`, `pulse` (8ths), `walk` (jazz
+  quarter walk), `arp`.
+- `melody`: `density` 0-1 (notes per beat), `rest` 0-1 (chance a phrase
+  slot is silence — keep ≥ 0.3 under narration), `motif_bars` 1-4,
+  `variation` 0-1 (how much the motif mutates), `range` in semitones.
+- `arp`: `rate` `8th`/`16th`, `span` semitones, `pattern`
+  `up`/`down`/`updown`/`random`.
+- `drums.style`: `lofi_hiphop`, `boom_bap`, `four_floor`, `half_time`,
+  `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
+  `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
+  controls phrase-end fills.
+- `texture`: `type` `none`/`vinyl`/`tape`/`rain` + `gain`.
+
+### fx.master
+
+| key | range | meaning |
+|---|---|---|
+| `highpass_hz` | 20-400 | rumble cut |
+| `lowpass_hz` | 500-20000 | overall darkness (also scaled by cue `brightness`) |
+| `reverb` | 0-1 | master glue reverb |
+| `compress` | 0-1 | bus compression amount |
+| `saturation` | 0-1 | tape/analog harmonic warmth |
+| `wow_flutter` | 0-1 | tape pitch instability (lofi!) |
+| `pump` | 0-1 | sidechain-style ducking of pads/chords on each beat |
+
+### mix
+
+`target_rms_db` (-30..-8): loudness target. Narration beds ≈ -19 to -17,
+foreground montage music ≈ -15.
+
+---
+
+## Translating a reference artist/genre into a doc
+
+When analysing reference tracks, map what you hear onto the schema:
+
+- Tempo and whether the hats swing → `tempo`, `swing`, `drums.style`.
+- The 2-4 chords that loop, as roman numerals in the song's key →
+  `harmony.progressions` (give 3-4 alternatives in the same dialect).
+- Mode/colour (major? dorian? phrygian darkness?) → `key.modes`.
+- Lead/chord/bass timbres → nearest GM `instrument` names.
+- Production: vinyl noise → `texture`; pumping compression → `pump`;
+  dull/dark master → `lowpass_hz`; roominess → reverb values.
+- How arrangements build → `activation` ladder (pad lowest, arp highest)
+  and `energy_curve`.
+
+Do not try to reproduce a specific melody or recording — the goal is the
+*vibe* of a style, generated fresh and copyright-clean.

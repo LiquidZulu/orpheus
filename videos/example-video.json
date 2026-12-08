@@ -1,0 +1,47 @@
+{
+  "orpheus": 1,
+  "title": "example-video",
+  "seed": "orpheus-demo-1",
+  "cues": [
+    {
+      "id": "cold-open",
+      "genre": "night-tension",
+      "duration": 75,
+      "energy": 0.35,
+      "tension": 0.7,
+      "brightness": 0.3,
+      "notes": "ominous opening hook before the title card",
+      "overrides": {}
+    },
+    {
+      "id": "main-exposition",
+      "genre": "lofi-study",
+      "duration": 150,
+      "energy": 0.5,
+      "tension": 0.2,
+      "brightness": 0.55,
+      "notes": "long narration bed, stays out of the way",
+      "overrides": {}
+    },
+    {
+      "id": "montage",
+      "genre": "analog-drive",
+      "duration": 90,
+      "energy": 0.8,
+      "tension": 0.4,
+      "brightness": 0.7,
+      "notes": "evidence montage, needs momentum",
+      "overrides": {}
+    },
+    {
+      "id": "resolution",
+      "genre": "sunrise-strings",
+      "duration": 100,
+      "energy": 0.55,
+      "tension": 0.1,
+      "brightness": 0.8,
+      "notes": "closing argument and send-off",
+      "overrides": {}
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "orpheus": 1,
+  "name": "sunrise-strings",
+  "description": "Warm hopeful chamber feel: string swells, piano lead, harp arpeggios. Resolutions and uplifting closers.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 78, "max": 98},
+  "swing": 0.5,
+  "key": {"roots": ["C", "D", "F", "G", "A"], "modes": ["major", "lydian", "mixolydian"]},
+  "energy_curve": "rise",
+  "harmony": {
+    "progressions": [
+      ["I", "V", "vi", "IV"],
+      ["I", "IV", "I", "V"],
+      ["vi", "IV", "I", "V"],
+      ["Imaj7", "iii7", "IVmaj7", "V"]
+    ],
+    "bars_per_chord": 2,
+    "extensions": 0.4,
+    "voicing": "open"
+  },
+  "parts": {
+    "chords": {"instrument": "string_ensemble_1", "octave": 4, "pattern": "sustained", "velocity": 56, "gain": 0.8, "reverb": 0.45, "activation": 0.1},
+    "pad": {"instrument": "choir_aahs", "octave": 3, "velocity": 40, "gain": 0.3, "reverb": 0.6, "activation": 0.3},
+    "bass": {"instrument": "cello", "octave": 2, "pattern": "root", "velocity": 72, "gain": 0.85, "reverb": 0.15, "activation": 0.2},
+    "melody": {"instrument": "acoustic_grand_piano", "octave": 5, "density": 0.5, "rest": 0.3, "motif_bars": 2, "variation": 0.5, "range": 17, "velocity": 76, "gain": 0.85, "reverb": 0.35, "activation": 0.4},
+    "arp": {"enabled": true, "instrument": "orchestral_harp", "octave": 4, "rate": "8th", "span": 17, "pattern": "up", "velocity": 52, "gain": 0.5, "reverb": 0.45, "activation": 0.55},
+    "drums": {"style": "downtempo", "intensity": 0.4, "humanize": 0.02, "fills": 0.2, "gain": 0.7, "reverb": 0.15, "activation": 0.6},
+    "texture": {"type": "none", "gain": 0.0}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 35,
+      "lowpass_hz": 15000,
+      "reverb": 0.3,
+      "compress": 0.3,
+      "saturation": 0.08,
+      "wow_flutter": 0.0,
+      "pump": 0.0
+    }
+  },
+  "mix": {"master_gain": 0.9, "target_rms_db": -17}
+}

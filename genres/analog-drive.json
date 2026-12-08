@@ -1,0 +1,42 @@
+{
+  "orpheus": 1,
+  "name": "analog-drive",
+  "description": "Mid-energy synthwave: pumping four-on-the-floor, saw lead, arpeggiated synths. Montages and momentum.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 100, "max": 118},
+  "swing": 0.5,
+  "key": {"roots": ["A", "C", "D", "F"], "modes": ["minor", "dorian"]},
+  "energy_curve": "arc",
+  "harmony": {
+    "progressions": [
+      ["i", "VI", "III", "VII"],
+      ["i", "VII", "VI", "VII"],
+      ["i", "iv", "VI", "V"],
+      ["VI", "VII", "i", "i"]
+    ],
+    "bars_per_chord": 2,
+    "extensions": 0.3,
+    "voicing": "close"
+  },
+  "parts": {
+    "chords": {"instrument": "polysynth_pad", "octave": 4, "pattern": "pulse", "velocity": 62, "gain": 0.7, "reverb": 0.25, "activation": 0.2},
+    "pad": {"instrument": "sweep_pad", "octave": 3, "velocity": 46, "gain": 0.4, "reverb": 0.5, "activation": 0.0},
+    "bass": {"instrument": "synth_bass_1", "octave": 2, "pattern": "pulse", "velocity": 88, "gain": 1.0, "activation": 0.15},
+    "melody": {"instrument": "saw_lead", "octave": 5, "density": 0.55, "rest": 0.3, "motif_bars": 2, "variation": 0.4, "range": 14, "velocity": 74, "gain": 0.65, "reverb": 0.35, "activation": 0.5},
+    "arp": {"enabled": true, "instrument": "square_lead", "octave": 5, "rate": "16th", "span": 12, "pattern": "updown", "velocity": 50, "gain": 0.42, "reverb": 0.3, "activation": 0.6},
+    "drums": {"style": "four_floor", "intensity": 0.8, "humanize": 0.008, "fills": 0.45, "gain": 1.0, "reverb": 0.08, "activation": 0.25},
+    "texture": {"type": "none", "gain": 0.0}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 35,
+      "lowpass_hz": 14000,
+      "reverb": 0.15,
+      "compress": 0.55,
+      "saturation": 0.3,
+      "wow_flutter": 0.0,
+      "pump": 0.5
+    }
+  },
+  "mix": {"master_gain": 0.95, "target_rms_db": -15}
+}

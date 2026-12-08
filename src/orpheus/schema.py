@@ -1,0 +1,278 @@
+"""Loading, merging and resolving genre docs, video docs and overrides.
+
+Merge order (later wins):
+    built-in defaults < genre doc < cue.overrides < UI/live overrides
+then the cue's vibe macros (energy / tension / brightness) scale the result
+deterministically. Numeric values are clamped, unknown keys produce
+warnings rather than errors, so imperfect LLM output degrades gracefully.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+from . import paths
+
+GENRE_DEFAULTS: dict[str, Any] = {
+    "orpheus": 1,
+    "name": "unnamed",
+    "description": "",
+    "soundfont": "generaluser",
+    "tempo": {"min": 72, "max": 96},
+    "swing": 0.5,
+    "key": {"roots": ["C"], "modes": ["minor"]},
+    "energy_curve": "arc",
+    "harmony": {
+        "progressions": [["i", "VI", "III", "VII"]],
+        "bars_per_chord": 2,
+        "extensions": 0.5,
+        "voicing": "close",
+    },
+    "parts": {
+        "chords": {
+            "enabled": True, "instrument": "electric_piano_1", "octave": 4,
+            "pattern": "sustained", "velocity": 64, "humanize": 0.015,
+            "gain": 0.8, "reverb": 0.25, "activation": 0.15,
+        },
+        "pad": {
+            "enabled": True, "instrument": "warm_pad", "octave": 3,
+            "velocity": 50, "gain": 0.45, "reverb": 0.5, "activation": 0.0,
+        },
+        "bass": {
+            "enabled": True, "instrument": "acoustic_bass", "octave": 2,
+            "pattern": "root", "velocity": 80, "humanize": 0.01,
+            "gain": 0.9, "reverb": 0.0, "activation": 0.2,
+        },
+        "melody": {
+            "enabled": True, "instrument": "acoustic_grand_piano", "octave": 5,
+            "density": 0.5, "rest": 0.3, "motif_bars": 2, "variation": 0.4,
+            "range": 14, "velocity": 72, "humanize": 0.02,
+            "gain": 0.75, "reverb": 0.3, "activation": 0.45,
+        },
+        "arp": {
+            "enabled": False, "instrument": "vibraphone", "octave": 5,
+            "rate": "8th", "span": 12, "pattern": "updown", "velocity": 56,
+            "humanize": 0.01, "gain": 0.5, "reverb": 0.4, "activation": 0.55,
+        },
+        "drums": {
+            "enabled": True, "style": "lofi_hiphop", "intensity": 0.7,
+            "humanize": 0.02, "fills": 0.4, "gain": 0.9, "reverb": 0.08,
+            "activation": 0.3,
+        },
+        "texture": {"type": "none", "gain": 0.18},
+    },
+    "fx": {
+        "master": {
+            "highpass_hz": 35, "lowpass_hz": 16000, "reverb": 0.15,
+            "compress": 0.35, "saturation": 0.12, "wow_flutter": 0.0,
+            "pump": 0.0,
+        },
+    },
+    "mix": {"master_gain": 0.9, "target_rms_db": -17.0},
+}
+
+CUE_DEFAULTS: dict[str, Any] = {
+    "genre": "",
+    "duration": 60,
+    "energy": 0.6,
+    "tension": 0.3,
+    "brightness": 0.5,
+    "seed": "",
+    "notes": "",
+    "overrides": {},
+}
+
+# modes ordered bright -> dark, used by the tension macro
+_MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
+                  "melodic_minor", "minor", "aeolian", "harmonic_minor",
+                  "phrygian"]
+
+_CLAMPS: dict[str, tuple[float, float]] = {
+    "swing": (0.5, 0.8),
+    "harmony.extensions": (0.0, 1.0),
+    "harmony.bars_per_chord": (1, 4),
+    "fx.master.highpass_hz": (20, 400),
+    "fx.master.lowpass_hz": (500, 20000),
+    "fx.master.reverb": (0.0, 1.0),
+    "fx.master.compress": (0.0, 1.0),
+    "fx.master.saturation": (0.0, 1.0),
+    "fx.master.wow_flutter": (0.0, 1.0),
+    "fx.master.pump": (0.0, 1.0),
+    "mix.master_gain": (0.0, 2.0),
+    "mix.target_rms_db": (-30.0, -8.0),
+}
+_PART_CLAMPS: dict[str, tuple[float, float]] = {
+    "octave": (0, 8), "velocity": (1, 127), "humanize": (0.0, 0.1),
+    "gain": (0.0, 2.0), "reverb": (0.0, 1.0), "activation": (0.0, 1.0),
+    "density": (0.05, 1.0), "rest": (0.0, 0.9), "motif_bars": (1, 4),
+    "variation": (0.0, 1.0), "range": (5, 36), "span": (5, 24),
+    "intensity": (0.05, 1.0), "fills": (0.0, 1.0),
+}
+
+
+def deep_merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
+                warnings: list[str]) -> None:
+    node: Any = spec
+    parts = dotted.split(".")
+    for p in parts[:-1]:
+        node = node.get(p)
+        if not isinstance(node, dict):
+            return
+    key = parts[-1]
+    v = node.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        if v is not None:
+            warnings.append(f"{dotted}: expected a number, got {v!r}; using default")
+            node[key] = None
+        return
+    if v < lo or v > hi:
+        warnings.append(f"{dotted}: {v} clamped to [{lo}, {hi}]")
+        node[key] = min(hi, max(lo, v))
+
+
+def _sanitize(spec: dict, warnings: list[str]) -> dict:
+    for dotted, (lo, hi) in _CLAMPS.items():
+        _clamp_path(spec, dotted, lo, hi, warnings)
+    for pname, part in spec.get("parts", {}).items():
+        if not isinstance(part, dict):
+            warnings.append(f"parts.{pname}: expected an object; ignoring")
+            spec["parts"][pname] = {}
+            continue
+        for key, (lo, hi) in _PART_CLAMPS.items():
+            if key in part:
+                _clamp_path(spec, f"parts.{pname}.{key}", lo, hi, warnings)
+    t = spec.get("tempo", {})
+    if isinstance(t, dict):
+        t["min"] = min(220, max(40, float(t.get("min", 72))))
+        t["max"] = min(220, max(t["min"], float(t.get("max", 96))))
+    progs = spec.get("harmony", {}).get("progressions")
+    if not progs or not isinstance(progs, list):
+        warnings.append("harmony.progressions missing; using default")
+        spec["harmony"]["progressions"] = copy.deepcopy(
+            GENRE_DEFAULTS["harmony"]["progressions"])
+    return spec
+
+
+def load_json(path: Path) -> dict:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{path}: invalid JSON ({e})") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: top level must be a JSON object")
+    return data
+
+
+def genre_path(name: str) -> Path:
+    p = Path(name)
+    if p.suffix == ".json" and p.exists():
+        return p
+    return paths.genres_dir() / f"{name}.json"
+
+
+def load_genre(name: str) -> dict:
+    p = genre_path(name)
+    if not p.exists():
+        known = sorted(f.stem for f in paths.genres_dir().glob("*.json"))
+        raise FileNotFoundError(
+            f"genre '{name}' not found. Known genres: {', '.join(known) or '(none)'}")
+    return load_json(p)
+
+
+def video_path(name: str) -> Path:
+    p = Path(name)
+    if p.suffix == ".json" and p.exists():
+        return p
+    return paths.videos_dir() / f"{name}.json"
+
+
+def load_video(name: str) -> dict:
+    p = video_path(name)
+    if not p.exists():
+        known = sorted(f.stem for f in paths.videos_dir().glob("*.json"))
+        raise FileNotFoundError(
+            f"video '{name}' not found. Known videos: {', '.join(known) or '(none)'}")
+    doc = load_json(p)
+    if "cues" not in doc or not isinstance(doc["cues"], list) or not doc["cues"]:
+        raise ValueError(f"{p}: video doc needs a non-empty 'cues' array")
+    seen = set()
+    for i, cue in enumerate(doc["cues"]):
+        if not isinstance(cue, dict) or "id" not in cue:
+            raise ValueError(f"{p}: cue #{i} needs an 'id'")
+        if cue["id"] in seen:
+            raise ValueError(f"{p}: duplicate cue id '{cue['id']}'")
+        seen.add(cue["id"])
+    return doc
+
+
+def apply_vibes(spec: dict, cue: dict) -> dict:
+    """Deterministically scale the resolved spec by the cue's vibe macros."""
+    energy = min(1.0, max(0.0, float(cue.get("energy", 0.6))))
+    tension = min(1.0, max(0.0, float(cue.get("tension", 0.3))))
+    brightness = min(1.0, max(0.0, float(cue.get("brightness", 0.5))))
+
+    t = spec["tempo"]
+    spec["_derived"] = {
+        "energy": energy, "tension": tension, "brightness": brightness,
+        "bpm_hint": t["min"] + (t["max"] - t["min"]) * energy,
+    }
+
+    # scales are applied downstream (composer/pipeline) so the doc values —
+    # and the dials showing them — stay WYSIWYG
+    spec["_derived"]["density_scale"] = 0.6 + 0.8 * energy
+    spec["_derived"]["drum_scale"] = 0.55 + 0.9 * energy
+    spec["_derived"]["lowpass_scale"] = 0.55 + 0.9 * brightness
+
+    # tension picks darker modes from the genre's list and sharpens rhythm
+    modes = spec["key"].get("modes") or ["minor"]
+    ranked = sorted(
+        modes,
+        key=lambda m: _MODE_DARKNESS.index(m) if m in _MODE_DARKNESS else 5,
+    )
+    idx = round(tension * (len(ranked) - 1))
+    spec["_derived"]["mode_pref"] = ranked[idx]
+    spec["_derived"]["chromatic"] = 0.25 * tension
+    return spec
+
+
+def resolve_cue(video: dict, cue_id: str,
+                live_overrides: dict | None = None) -> tuple[dict, dict, list[str]]:
+    """Return (resolved_spec, resolved_cue, warnings) for one cue."""
+    warnings: list[str] = []
+    cue_raw = next((c for c in video["cues"] if c.get("id") == cue_id), None)
+    if cue_raw is None:
+        ids = [c.get("id") for c in video["cues"]]
+        raise KeyError(f"cue '{cue_id}' not in video. Cues: {', '.join(map(str, ids))}")
+    cue = deep_merge(CUE_DEFAULTS, cue_raw)
+    live = copy.deepcopy(live_overrides or {})
+    # vibe macros may be overridden live, at the top level of overrides
+    for macro in ("energy", "tension", "brightness", "duration", "seed", "genre"):
+        if macro in live:
+            cue[macro] = live.pop(macro)
+
+    if not cue.get("genre"):
+        raise ValueError(f"cue '{cue_id}' has no 'genre'")
+    genre = load_genre(cue["genre"])
+
+    spec = deep_merge(GENRE_DEFAULTS, genre)
+    spec = deep_merge(spec, cue.get("overrides") or {})
+    spec = deep_merge(spec, live)
+    spec = _sanitize(spec, warnings)
+    spec = apply_vibes(spec, cue)
+
+    cue["duration"] = min(1200.0, max(5.0, float(cue.get("duration", 60))))
+    return spec, cue, warnings

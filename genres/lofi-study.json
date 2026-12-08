@@ -1,0 +1,42 @@
+{
+  "orpheus": 1,
+  "name": "lofi-study",
+  "description": "Dusty chillhop: swung drums, rhodes chords, vinyl crackle. Calm narration bed.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 70, "max": 84},
+  "swing": 0.58,
+  "key": {"roots": ["C", "D", "Eb", "F", "G"], "modes": ["minor", "dorian"]},
+  "energy_curve": "arc",
+  "harmony": {
+    "progressions": [
+      ["i7", "iv7", "VII7", "III7"],
+      ["i7", "VI7", "iv7", "v7"],
+      ["i9", "iv9", "i9", "V7"],
+      ["iv7", "VII7", "III7", "VI7"]
+    ],
+    "bars_per_chord": 1,
+    "extensions": 0.8,
+    "voicing": "close"
+  },
+  "parts": {
+    "chords": {"instrument": "electric_piano_1", "octave": 4, "pattern": "sustained", "velocity": 60, "gain": 0.85, "reverb": 0.25, "activation": 0.1},
+    "pad": {"instrument": "warm_pad", "octave": 3, "velocity": 42, "gain": 0.3, "reverb": 0.55, "activation": 0.0},
+    "bass": {"instrument": "fingered_bass", "octave": 2, "pattern": "root_fifth", "velocity": 82, "gain": 1.0, "activation": 0.2},
+    "melody": {"instrument": "electric_piano_2", "octave": 5, "density": 0.45, "rest": 0.35, "motif_bars": 2, "variation": 0.45, "range": 14, "velocity": 68, "gain": 0.7, "reverb": 0.35, "activation": 0.45},
+    "arp": {"enabled": false, "instrument": "vibraphone", "octave": 5, "rate": "8th", "pattern": "updown", "gain": 0.4, "activation": 0.6},
+    "drums": {"style": "lofi_hiphop", "intensity": 0.75, "humanize": 0.025, "fills": 0.35, "gain": 0.95, "reverb": 0.06, "activation": 0.3},
+    "texture": {"type": "vinyl", "gain": 0.22}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 40,
+      "lowpass_hz": 9500,
+      "reverb": 0.12,
+      "compress": 0.45,
+      "saturation": 0.3,
+      "wow_flutter": 0.3,
+      "pump": 0.35
+    }
+  },
+  "mix": {"master_gain": 0.9, "target_rms_db": -17}
+}

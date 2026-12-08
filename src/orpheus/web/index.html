@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orpheus studio</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">⟡ orpheus</div>
+  <select id="video-select" title="video doc"></select>
+  <select id="cue-select" title="cue"></select>
+  <button id="render-btn" class="primary">Render</button>
+  <label class="auto"><input type="checkbox" id="auto-render" checked> auto</label>
+  <button id="reset-btn" title="discard unsaved dial changes">Reset dials</button>
+  <button id="save-btn" title="write dial changes into the video doc">Save to doc</button>
+  <span id="status"></span>
+</header>
+
+<main>
+  <section id="player-pane">
+    <div id="now-playing">
+      <div id="track-info">pick a cue, hit render</div>
+      <audio id="player" controls preload="auto"></audio>
+    </div>
+    <div id="meta"></div>
+    <div id="warnings"></div>
+    <h3>history <span class="hint">(click to A/B)</span></h3>
+    <ol id="history"></ol>
+  </section>
+  <section id="controls"></section>
+</main>
+
+<footer>
+  <span>deterministic: same docs + seeds ⇒ same audio.</span>
+  <span>docs live in <code>genres/</code> and <code>videos/</code> — see <code>docs/AUTHORING.md</code></span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

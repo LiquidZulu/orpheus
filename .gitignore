@@ -1,0 +1,6 @@
+build/
+.direnv/
+__pycache__/
+*.pyc
+soundfonts/*.sf2
+soundfonts/*.sf3
