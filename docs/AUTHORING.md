@@ -76,9 +76,14 @@ run `orpheus check` and fix warnings.
   sparingly — e.g. `{"parts": {"drums": {"style": "half_time"}}}`.
 
 Guidance when converting a script into cues: one cue per emotional
-section of the essay; keep `energy` ≤ 0.5 for narration beds (melody and
-busy drums stay out of the voice's way); save `energy` ≥ 0.7 for montages
-and payoffs; use `tension` to track the argument's stakes, not loudness.
+section of the essay; set `energy` by how much the *music* should be
+doing there (sparse reflection ≈ 0.3, steady momentum ≈ 0.5, montages and
+payoffs ≥ 0.7); use `tension` to track the argument's stakes, not loudness.
+
+**Mixing against narration is not orpheus's job.** The editor sets the
+music's level and ducks it under the voice in their NLE. Don't lower
+`energy`, thin the arrangement or drop `target_rms_db` because a section
+is narrated — deliver the music the section calls for, at full level.
 
 ---
 
@@ -156,7 +161,7 @@ Part-specific keys:
 - `bass.pattern`: `root`, `root_fifth`, `pulse` (8ths), `walk` (jazz
   quarter walk), `arp`.
 - `melody`: `density` 0-1 (notes per beat), `rest` 0-1 (chance a phrase
-  slot is silence — keep ≥ 0.3 under narration), `motif_bars` 1-4,
+  slot is silence; a breathing, phrase-and-answer lead is ≈ 0.3-0.5), `motif_bars` 1-4,
   `variation` 0-1 (how much the motif mutates), `range` in semitones.
 - `arp`: `rate` `8th`/`16th`, `span` semitones, `pattern`
   `up`/`down`/`updown`/`random`.
@@ -183,8 +188,12 @@ Part-specific keys:
 
 ### mix
 
-`target_rms_db` (-30..-8): loudness target. Narration beds ≈ -19 to -17,
-foreground montage music ≈ -15.
+`target_rms_db` (-30..-8): delivery loudness of the rendered file. This
+is *not* a mix level against narration (the editor does that in their
+NLE): keep it around -15 for every genre so cues arrive at a consistent,
+healthy level and cut together cleanly. Only deviate for a genre whose
+character is genuinely quieter/denser (e.g. -17 for a sparse ambient
+piece, -13 for a wall-of-sound one).
 
 ---
 

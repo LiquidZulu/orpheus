@@ -182,8 +182,11 @@ for each an existing genre, a duration in seconds, and vibe macros
 
 Prefer vibe macros over overrides; only add "overrides" when a section
 truly needs a departure from its genre (e.g. drop drums for a eulogy).
-Keep energy <= 0.5 wherever narration must stay intelligible. Use the
-schema reference below; the "notes" field is for the human editor.
+Choose energy for what the MUSIC should do in that section, not to make
+room for the voice: the editor sets music levels and ducking under
+narration in their NLE, so never lower energy (or loudness) just because
+someone is talking. Use the schema reference below; the "notes" field is
+for the human editor.
 
 Output: a single JSON object, nothing else. It will be saved as
 videos/<name>.json.

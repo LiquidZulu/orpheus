@@ -87,8 +87,10 @@ drums = sophistication.
 
 - `density` ≈ notes per beat of the reference's lead. Ballad 0.2-0.35,
   normal 0.4-0.6, active 0.7+.
-- `rest` is how often the lead shuts up. Under narration this matters
-  more than anything: 0.4-0.6 for beds.
+- `rest` is how often the lead shuts up: 0.2-0.3 for a chatty,
+  continuous lead, 0.4-0.6 for call-and-silence phrasing. Choose it from
+  the references, not from whether a voice will be on top (the editor
+  mixes music against narration in their NLE).
 - `variation` low (0.2-0.3) = hypnotic, loop-like (electronic, ambient);
   high (0.5-0.7) = through-composed feel (cinematic, jazz).
 - `range` small (9-12) = intimate hum; large (17-24) = expressive,
@@ -126,8 +128,12 @@ guitar or breathy vocal.
 | pumping / sidechained | `pump` 0.4-0.6 (electronic), 0.2-0.3 (subtle glue) |
 | huge / wet / distant | master `reverb` 0.4-0.6, stem reverbs 0.4+, slow `bars_per_chord` |
 | dry / close / intimate | master `reverb` ≤ 0.15, stem reverbs ≤ 0.25 |
-| loud / dense / radio | `compress` 0.5-0.7, `target_rms_db` -15 |
-| background bed | `compress` 0.3, `target_rms_db` -18 ± 1 |
+| loud / dense / radio | `compress` 0.5-0.7, `target_rms_db` -13 to -14 |
+| dynamic / breathing | `compress` 0.25-0.35, `target_rms_db` -15 to -16 |
+
+`target_rms_db` is delivery loudness, not a mix level: the video editor
+sets the music's level under narration, so don't make genres quiet to be
+"background". About -15 is the house default.
 
 ## 9. Arrangement = the activation ladder
 
