@@ -40,6 +40,8 @@ CONTROLS = [
         {"path": "harmony.bars_per_chord", "label": "Bars per chord", "type": "slider", "min": 1, "max": 4, "step": 1},
         {"path": "harmony.extensions", "label": "Extensions", "type": "slider", "min": 0, "max": 1, "step": 0.05},
         {"path": "harmony.voicing", "label": "Voicing", "type": "select", "options": ["close", "open", "shell"]},
+        {"path": "harmony.contrast", "label": "Contrast", "type": "slider", "min": 0, "max": 1, "step": 0.05},
+        {"path": "energy_curve", "label": "Form", "type": "select", "options": ["arc", "arc_break", "flat", "rise", "fall"]},
     ]},
     {"group": "Melody", "items": [
         {"path": "parts.melody.enabled", "label": "Melody on", "type": "toggle"},
@@ -60,6 +62,9 @@ CONTROLS = [
          "options": ["root", "root_fifth", "pulse", "walk", "arp"]},
         {"path": "parts.arp.enabled", "label": "Arp on", "type": "toggle"},
         {"path": "parts.arp.instrument", "label": "Arp", "type": "instrument"},
+        {"path": "parts.arp.pattern", "label": "Arp pattern", "type": "select",
+         "options": ["up", "down", "updown", "pedal", "skip", "random"]},
+        {"path": "parts.arp.variation", "label": "Arp variation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
     ]},
     {"group": "Mix", "items": [
         {"path": "parts.pad.enabled", "label": "Pad on", "type": "toggle"},

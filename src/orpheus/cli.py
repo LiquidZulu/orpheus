@@ -41,11 +41,15 @@ def cmd_check(args) -> int:
             else:
                 merged = schema.deep_merge(schema.GENRE_DEFAULTS, doc)
                 warnings: list[str] = []
-                schema._sanitize(merged, warnings)
+                checked = schema.resolve_choices(
+                    schema.deep_merge(merged, {}), ("check",))
+                schema._sanitize(checked, warnings)
                 from . import gm
                 for pname, part in merged["parts"].items():
-                    if "instrument" in part:
-                        gm.program(part["instrument"])
+                    inst = part.get("instrument")
+                    for iname in (inst if isinstance(inst, list) else [inst]):
+                        if iname:
+                            gm.program(iname)
                 for w in warnings:
                     print(f"  warn: {w}")
                 print(f"OK  {name} (genre '{merged.get('name', '?')}')")

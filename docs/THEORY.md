@@ -29,7 +29,8 @@ add `harmonic_minor`. Only include `phrygian` when menace is the point.
 
 ## 2. Progressions = the style's dialect
 
-Give 3-4 progressions that all speak the same dialect, so any seeded
+Give 6-8 progressions that all speak the same dialect (contrasting
+sections are drawn from the pool), so any seeded
 choice sounds like the genre. Spelling rules (parser-enforced): UPPER =
 major chord, lower = minor, prefix `b`/`#` is relative to the major
 scale (`bVII` = the G chord in A-anything), suffixes `7 maj7 9 maj9 6

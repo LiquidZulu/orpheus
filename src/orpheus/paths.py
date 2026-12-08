@@ -6,7 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
-ENGINE_VERSION = "3"  # bump to invalidate every cache entry
+ENGINE_VERSION = "4"  # bump to invalidate every cache entry
 
 
 def root() -> Path:

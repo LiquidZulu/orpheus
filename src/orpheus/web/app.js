@@ -263,9 +263,10 @@ function showManifest(m) {
     .map(([n, s]) => `${n}(${s.notes})`).join(" ");
   $("#meta").textContent =
     `${m.bpm} bpm · ${m.key} · ${m.bars} bars\n` +
-    `progression: ${m.progression.join(" → ")}\n` +
+    (m.form ? Object.entries(m.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n") + "\n"
+            : `progression: ${m.progression.join(" → ")}\n`) +
     `stems: ${stems}\n` +
-    `sections: ${m.sections.map((s) => `${s.name}×${s.bars / 4}`).join(" ")}`;
+    `sections: ${m.sections.map((s) => `${s.name}${s.letter ? "(" + s.letter + ")" : ""}×${s.bars / 4}`).join(" ")}`;
 }
 
 function playUrl(url) {

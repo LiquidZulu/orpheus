@@ -85,6 +85,18 @@ def gen_melody(ctx: Ctx) -> list[Note]:
 
     rhythm = _rhythm(r, density, motif_bars)
     pitches = _motif_pitches(r, ctx, rhythm, 0, lo, hi, chromatic)
+    # contrasting sections (letters B, C, ...) get their own motif, drawn
+    # from a separate stream so the home motif never changes because of them
+    motifs = {"A": (rhythm, pitches)}
+
+    def motif_for(bar: int):
+        sec = ctx.section_at(bar) if ctx.section_at else None
+        letter = sec.letter if sec is not None else "A"
+        if letter not in motifs:
+            rl = rng.stream(*ctx.base_labels, "melody", "motif", letter)
+            rh = _rhythm(rl, min(1.0, density * 1.15), motif_bars)
+            motifs[letter] = (rh, _motif_pitches(rl, ctx, rh, bar, lo, hi, chromatic))
+        return motifs[letter]
 
     notes: list[Note] = []
     slot = 0
@@ -99,8 +111,8 @@ def gen_melody(ctx: Ctx) -> list[Note]:
             continue
         first_active = False
 
-        this_rhythm = rhythm
-        this_pitches = list(pitches)
+        this_rhythm, base_pitches = motif_for(bar)
+        this_pitches = list(base_pitches)
         roll = r.random()
         if roll < variation * 0.5:
             # rhythmic variation: drop or echo a note

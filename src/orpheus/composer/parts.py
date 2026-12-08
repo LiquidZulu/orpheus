@@ -25,6 +25,7 @@ class Ctx:
     chord_at: Callable
     energy_at: Callable
     swing_time: Callable
+    section_at: Callable | None = None
 
 
 def _active(ctx: Ctx, pname: str, bar: int) -> bool:
@@ -179,41 +180,96 @@ def gen_bass(ctx: Ctx) -> list[Note]:
     return notes
 
 
+# rhythmic gates for the arp, one step per arp note (cycled): 1 plays, 0 rests
+_ARP_GATES = [
+    [1, 0, 1, 1],                  # x.xx
+    [1, 1, 0, 1],                  # xx.x
+    [1, 0, 0, 1, 0, 0, 1, 0],      # 3-3-2
+    [1, 1, 1, 0],                  # xxx.
+    [1, 0, 1, 0, 1, 1, 1, 0],
+]
+_ARP_PATTERNS = ["up", "down", "updown", "pedal", "skip"]
+
+
+def _arp_seq(pool: list[int], pattern: str) -> list[int]:
+    if pattern == "down":
+        return list(reversed(pool))
+    if pattern == "updown":
+        return pool + pool[-2:0:-1]
+    if pattern == "pedal":  # root alternating with the climbing upper notes
+        return [x for p in pool[1:] for x in (pool[0], p)] or pool
+    if pattern == "skip":   # leapfrog: 1 3 2 4 3 5 ...
+        out = []
+        for i in range(len(pool)):
+            out.append(pool[i])
+            if i + 2 < len(pool):
+                out.append(pool[i + 2])
+        return out
+    return pool  # up
+
+
 def gen_arp(ctx: Ctx) -> list[Note]:
+    """Arpeggiator. With `variation` > 0 each section gets its own
+    character: pattern, register and a rhythmic gate are re-chosen per
+    section (seeded), and phrase ends take a breath. variation 0 = the
+    classic fixed arp."""
     part = ctx.spec["parts"]["arp"]
     octave = int(part.get("octave", 5))
     span = int(part.get("span", 12))
     rate = 0.5 if str(part.get("rate", "8th")) == "8th" else 0.25
     pattern = str(part.get("pattern", "updown"))
+    variation = float(part.get("variation", 0.0))
     r = rng.stream(*ctx.base_labels, "arp")
     notes: list[Note] = []
+
+    looks: dict[tuple, tuple[str, int, list[int] | None]] = {}
+
+    def look(sec) -> tuple[str, int, list[int] | None]:
+        """(pattern, octave shift, gate) for a section; same name+letter
+        sections (e.g. the two peaks) share a look, like a chorus."""
+        if sec is None or variation <= 0:
+            return pattern, 0, None
+        k = (sec.name, sec.letter)
+        if k not in looks:
+            rs = rng.stream(*ctx.base_labels, "arp", "look", *k)
+            pat = pattern if rs.random() >= variation else rs.choice(_ARP_PATTERNS)
+            shift = 0
+            if sec.mult >= 1.0 and rs.random() < variation * 0.6:
+                shift = 12
+            elif sec.mult <= 0.6 and rs.random() < variation * 0.4:
+                shift = -12
+            gate = rs.choice(_ARP_GATES) if rs.random() < variation else None
+            looks[k] = (pat, shift, gate)
+        return looks[k]
 
     for idx, (start_bar, chord) in enumerate(ctx.timeline):
         end_bar = (ctx.timeline[idx + 1][0]
                    if idx + 1 < len(ctx.timeline) else ctx.bars)
         if not _active(ctx, "arp", start_bar):
             continue
-        base = 12 * (octave + 1) + chord.root_pc
+        sec = ctx.section_at(start_bar) if ctx.section_at else None
+        pat, shift, gate = look(sec)
+        base = 12 * (octave + 1) + chord.root_pc + shift
         pool = sorted({base + i + o for i in chord.intervals[:4]
                        for o in (0, 12) if i + o <= span})
-        if pattern == "down":
-            seq = list(reversed(pool))
-        elif pattern == "updown":
-            seq = pool + pool[-2:0:-1]
-        elif pattern == "random":
-            seq = pool
-        else:
-            seq = pool
+        seq = _arp_seq(pool, pat)
         v = _vel(ctx, "arp", start_bar)
         t = start_bar * BEATS_PER_BAR
         k = 0
         end_t = end_bar * BEATS_PER_BAR
         while t < end_t - 0.01:
-            p = (r.choice(seq) if pattern == "random"
-                 else seq[k % len(seq)])
-            tt = ctx.swing_time(t)
-            vv = round(v * (1.0 if (t % 1) == 0 else 0.84))
-            notes.append(Note(tt, rate * 0.9, p, vv))
+            bar = int(t // BEATS_PER_BAR)
+            step = int(round((t - bar * BEATS_PER_BAR) / rate))
+            # breath: second half of the last bar of each 8-bar phrase
+            breath = (variation > 0 and bar % 8 == 7
+                      and t - bar * BEATS_PER_BAR >= 2.0
+                      and r.random() < variation)
+            gated = gate is not None and gate[step % len(gate)] == 0
+            if not breath and not gated:
+                p = (r.choice(pool) if pat == "random" else seq[k % len(seq)])
+                tt = ctx.swing_time(t)
+                vv = round(v * (1.0 if (t % 1) == 0 else 0.84))
+                notes.append(Note(tt, rate * 0.9, p, vv))
             t += rate
             k += 1
     return notes
