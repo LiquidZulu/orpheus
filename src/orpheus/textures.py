@@ -37,7 +37,7 @@ def _shape_spectrum(x: np.ndarray, lo_hz: float, hi_hz: float,
 def vinyl(length: int, labels: tuple) -> np.ndarray:
     g = _gen(labels, "vinyl")
     hiss = g.standard_normal((length, 2)).astype(np.float32)
-    hiss = _shape_spectrum(hiss, 300, 6500, tilt=-0.3) * 0.35
+    hiss = _shape_spectrum(hiss, 200, 4200, tilt=-0.8) * 0.3
     crackle = np.zeros((length, 2), dtype=np.float32)
     n_pops = max(4, int(length / SR * 7))
     pos = g.integers(0, max(1, length - 400), n_pops)
@@ -54,13 +54,13 @@ def vinyl(length: int, labels: tuple) -> np.ndarray:
 def tape(length: int, labels: tuple) -> np.ndarray:
     g = _gen(labels, "tape")
     x = g.standard_normal((length, 2)).astype(np.float32)
-    return _shape_spectrum(x, 60, 9000, tilt=-0.5)
+    return _shape_spectrum(x, 80, 5500, tilt=-1.0)
 
 
 def rain(length: int, labels: tuple) -> np.ndarray:
     g = _gen(labels, "rain")
     bed = g.standard_normal((length, 2)).astype(np.float32)
-    bed = _shape_spectrum(bed, 500, 4500, tilt=-0.15)
+    bed = _shape_spectrum(bed, 500, 4500, tilt=-0.4)
     # slow swells so it breathes
     t = np.arange(length, dtype=np.float32) / SR
     lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.05 * t + float(g.uniform(0, 6.28)))

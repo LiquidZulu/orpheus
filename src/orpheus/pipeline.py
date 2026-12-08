@@ -147,7 +147,15 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
             t = textures.render_texture(
                 tex_kind, length, (video_seed, cue_id, cue.get("seed", "")))
             if t is not None:
-                mixed += t * float(tex.get("gain", 0.18))
+                # texture gain is RELATIVE to the music's level: gain g puts
+                # the texture's RMS at g times the music RMS (0.2 = -14 dB
+                # under the music), so quiet sparse genres aren't drowned
+                # and the dial means the same thing everywhere
+                g = float(tex.get("gain", 0.18))
+                music_rms = float(np.sqrt(np.mean(np.square(mixed))))
+                tex_rms = float(np.sqrt(np.mean(np.square(t))))
+                if tex_rms > 1e-9 and music_rms > 1e-6:
+                    mixed += t * min(g * music_rms / tex_rms, 0.5)
 
         mixed = audio.saturate(mixed, float(fxm.get("saturation", 0.0)))
         mixed = audio.wow_flutter(mixed, float(fxm.get("wow_flutter", 0.0)))

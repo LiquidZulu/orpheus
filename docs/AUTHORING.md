@@ -164,7 +164,10 @@ Part-specific keys:
   `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
   `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
   controls phrase-end fills.
-- `texture`: `type` `none`/`vinyl`/`tape`/`rain` + `gain`.
+- `texture`: `type` `none`/`vinyl`/`tape`/`rain` + `gain`. Gain is
+  *relative to the music's level*: 0.2 puts the noise ~14 dB under the
+  music, whatever the genre's loudness. 0.15-0.25 is tasteful; 0.4+ is a
+  statement.
 
 ### fx.master
 
