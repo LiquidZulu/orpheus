@@ -27,8 +27,11 @@ Requires nix + direnv (same pattern as pompom):
 
 ```sh
 cd orpheus
-direnv allow     # or: nix-shell
+direnv allow     # or: nix develop
 ```
+
+On entry the shell prints a menu of the available commands; type `menu`
+to see it again.
 
 That provides python+numpy, fluidsynth, sox, ffmpeg and two General MIDI
 soundfont libraries (GeneralUser GS, FluidR3 — both licensed for
