@@ -11,6 +11,8 @@ const state = {
   chunk: 2,
   history: [],
   renderSeq: 0,
+  asking: false,   // a render request is out ...
+  askAgain: false, // ... and there should be another after it
   pendingTimer: null,
 };
 
@@ -117,7 +119,7 @@ function renderWhileDragging() {
   if (state.dragTimer) return; // one is on its way, and takes what is set then
   state.dragTimer = setTimeout(() => {
     state.dragTimer = null;
-    if (player.next && player.wantsPlay) renderWhileDragging();
+    if (state.asking || (player.next && player.wantsPlay)) renderWhileDragging();
     else render({ live: true });
   }, 40);
 }
@@ -127,6 +129,10 @@ async function render({ live = false } = {}) {
   if (!state.video || !state.cue) return;
   clearTimeout(state.pendingTimer);
   const seq = ++state.renderSeq;
+  // one request at a time, or a quick hand buries the server in them; the next
+  // goes out with whatever is set by then
+  if (state.asking) { state.askAgain = true; return; }
+  state.asking = true;
   setStatus("rendering…", "busy");
   state.renderStart = performance.now();
   // a new cue starts from the top; a tweaked one goes on where it is
@@ -148,6 +154,9 @@ async function render({ live = false } = {}) {
     if (!live) pushHistory(take);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
+  } finally {
+    state.asking = false;
+    if (state.askAgain) { state.askAgain = false; render(); }
   }
 }
 
