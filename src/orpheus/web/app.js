@@ -112,11 +112,12 @@ async function render() {
   // a new cue starts from the top; a tweaked one goes on where it is
   const song = `${state.video}/${state.cue}`;
   const fresh = song !== state.song;
+  if (fresh) setLoop(null);
   try {
     const take = await api("/api/render", {
       video: state.video, cue: state.cue, overrides: nestedOverrides(),
       solo: [...desk.solo], chunk: state.chunk,
-      playhead: fresh ? 0 : player.position, ...player.ratio,
+      playhead: fresh ? 0 : player.position, ...player.aims,
     });
     if (seq !== state.renderSeq) return; // superseded by a newer render
     if (player.finished) { player.finished = false; player.wantsPlay = true; }
@@ -147,7 +148,11 @@ async function showTake(take, song) {
   try {
     const notes = await api(`/api/notes?take=${take.take}`);
     if (state.take !== take.take) return;
+    const { bpm } = desk;
     desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm });
+    const { loop } = desk; // other bars at another tempo
+    if (loop?.bars && bpm !== take.bpm) setLoop(desk.stretch(...middle(loop, 60 / bpm), true));
+    else desk.showLoop(loop);
     drawTimeline();
   } catch (e) {
     setStatus("error: " + e.message, "err");
@@ -196,6 +201,7 @@ async function recall(h) {
     await selectCue(h.video, h.cue, { autorender: false });
   }
   const samePlace = h.song === state.song;
+  if (!samePlace) setLoop(null);
   // relative to the doc as it is now: it may have been saved since
   const values = { ...h.base, ...h.overrides };
   store.overrides = Object.fromEntries(Object.entries(values).filter(([path, v]) =>
@@ -283,6 +289,25 @@ function followPlayhead() {
   requestAnimationFrame(followPlayhead);
 }
 
+/* Loop a stretch ({ start, end, bars }), or nothing. */
+function setLoop(loop) {
+  if (!loop && !desk.loop) return;
+  desk.loop = loop;
+  player.setLoop(loop && { start: loop.start, end: loop.end });
+  desk.showLoop(loop);
+  const button = $("#unloop");
+  button.hidden = !loop;
+  if (!loop) return;
+  const bar = 4 * 60 / desk.bpm;
+  const [first, last] = [Math.round(loop.start / bar) + 1, Math.round(loop.end / bar)];
+  button.textContent = "looping " + (!loop.bars ? `${clock(loop.start)}–${clock(loop.end)}`
+    : first >= last ? `bar ${first}` : `bars ${first}–${last}`) + "  ✕";
+}
+
+/* A stretch drawn in by a little on both sides, so it touches no more bars
+ * than it means to. */
+const middle = ({ start, end }, by) => [start + by, end - by];
+
 /* A number the browser remembers. */
 function remembered(selector, key, fallback, apply) {
   const input = $(selector);
@@ -299,11 +324,12 @@ function remembered(selector, key, fallback, apply) {
 
 function setUpPlayer() {
   $("#play-btn").addEventListener("click", () => player.toggle());
-  const seek = (share) => player.shown && player.seek(share * player.shown.duration);
-  desk.onseek = seek;
+  desk.onseek = (seconds) => player.seek(seconds);
+  desk.onloop = setLoop;
+  $("#unloop").addEventListener("click", () => setLoop(null));
   desk.onsolo = render;
   const timeline = $("#timeline");
-  timeline.addEventListener("pointerdown", (e) => desk.seekTo(e, timeline));
+  desk.makeScrubber(timeline);
   timeline.addEventListener("keydown", (e) => {
     const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
     if (step) { e.preventDefault(); player.seek(player.position + step); }
@@ -318,7 +344,7 @@ function setUpPlayer() {
     state.chunk = v;
     if (state.song) render();
   });
-  new ResizeObserver(() => { desk.drawLanes(); drawTimeline(); }).observe($("#arrangement"));
+  new ResizeObserver(() => { desk.drawLanes(); drawTimeline(); desk.showLoop(desk.loop); }).observe($("#arrangement"));
   requestAnimationFrame(followPlayhead);
 }
 
@@ -372,6 +398,7 @@ async function boot() {
   });
   document.addEventListener("keydown", (e) => {
     const typing = e.target.matches("input:not([type=range]):not([type=checkbox]), select, button, summary");
+    if (e.key === "Escape") setLoop(null);
     if (e.code === "Space" && !typing) { e.preventDefault(); player.toggle(); }
   });
 

@@ -104,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             "genres": genres,
             "controls": desk.SONG,
             "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
-            "instruments": gm.PROGRAM_NAMES,
+            "instruments": gm.FAMILIES,
             "soundfonts": sorted(paths.soundfonts().keys()),
         })
 
@@ -232,7 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             take.plan_again()
         take.set_playhead(float(payload.get("playhead", 0)),
                           back=float(payload.get("back", 1)),
-                          forward=float(payload.get("forward", 2)))
+                          forward=float(payload.get("forward", 2)),
+                          loop=payload.get("loop"))
         scheduler.focus([take])
         threading.Thread(target=cache.prune, args=(take.folders(),), daemon=True).start()
 

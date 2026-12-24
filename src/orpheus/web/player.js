@@ -1,13 +1,17 @@
 /* Plays takes while they render.
  *
- * A take arrives as blocks of a few seconds, in any order. The player schedules the ones
- * around the playhead back to back on the audio clock, waits when it reaches
- * one that isn't there yet, and moves to a new take without stopping: the old
- * one keeps playing until the new one can take over at the same position.
+ * A take arrives as blocks of a few seconds, in any order. The player puts the
+ * ones it needs next back to back on the audio clock, going round when there
+ * is a loop, and waits when it reaches one that isn't there yet. It moves to a
+ * new take without stopping: the old one keeps playing until the new one can
+ * take over at the same position.
  */
 "use strict";
 
-const LOOKAHEAD_S = 12;   // how far past the playhead blocks are fetched and scheduled
+const LOOKAHEAD_S = 12;   // how far ahead of the playhead blocks are fetched
+const SCHEDULE_S = 3;     // ... and put on the audio clock
+const FADE_OUT_S = 0.004; // at the end of a loop, against clicks
+const FADE_IN_S = 0.001;  // and at its start: short, for the sake of a drum on the one
 const KEEP_S = 60;        // how much decoded audio is held per take (0.35 MB a second)
 const SWITCH_S = 0.08;    // crossfade between takes
 const HEADROOM = 4;       // the limiter's input range, in multiples of full scale
@@ -36,8 +40,10 @@ class Deck {
     this.gain = null;
     this.done = false;
     this.buffers = new Map();   // block -> AudioBuffer, or null while loading
-    this.sources = new Map();   // block -> scheduled source
-    this.origin = null;         // audio-clock time of the song's start; null when stopped
+    this.loop = null;           // { start, end } in seconds
+    this.playing = false;
+    this.pieces = [];           // what is on the clock: { at, from, length, block, source }
+    this.cursor = null;         // what comes after it: { at, position }
 
     this.loudness = ctx.createGain();
     this.limiter = ctx.createWaveShaper();
@@ -51,7 +57,7 @@ class Deck {
     if (gain == null || gain === this.gain) return;
     const param = this.loudness.gain;
     // the estimate sharpens as blocks finish: glide, don't jump
-    if (this.gain == null || this.origin == null) param.value = gain / HEADROOM;
+    if (this.gain == null || !this.playing) param.value = gain / HEADROOM;
     else param.setTargetAtTime(gain / HEADROOM, this.ctx.currentTime, 0.2);
     this.gain = gain;
   }
@@ -60,13 +66,50 @@ class Deck {
     return Math.min(Math.floor(position / this.blockS), this.count - 1);
   }
 
-  /* Load the blocks around `position`; true if it can play from there now. */
+  /* To the sample, so that neighbouring pieces meet exactly. */
+  exact(seconds) {
+    return Math.round(seconds * this.info.sample_rate) / this.info.sample_rate;
+  }
+
+  /* Where playing on from `position` has to stop or go round. */
+  limit(position) {
+    return this.loop && position < this.loop.end - 1e-6
+      ? Math.min(this.loop.end, this.duration) : this.duration;
+  }
+
+  /* The position `seconds` after `position`. */
+  advance(position, seconds) {
+    const limit = this.limit(position);
+    const on = position + seconds;
+    if (on < limit) return on;
+    return limit < this.duration || this.loop?.end >= this.duration
+      ? this.loop.start + (on - limit) % (limit - this.loop.start) : this.duration;
+  }
+
+  /* The blocks played in the next while, in order. */
+  upcoming(position) {
+    const blocks = new Set();
+    for (let left = LOOKAHEAD_S; left > 0;) {
+      const limit = this.limit(position);
+      const i = this.blockAt(position + 1e-6);
+      blocks.add(i);
+      const end = Math.min((i + 1) * this.blockS, limit);
+      left -= Math.max(end - position, 1e-3);
+      position = end;
+      if (end < limit - 1e-6) continue;
+      if (!this.loop || limit !== Math.min(this.loop.end, this.duration)) break;
+      position = this.loop.start;
+    }
+    return blocks;
+  }
+
+  /* Load what comes next; true if it can play from `position` now. */
   prepare(position) {
-    const at = this.blockAt(position);
-    for (let i = at; i <= Math.min(this.blockAt(position + LOOKAHEAD_S), this.count - 1); i++) {
+    this.needed = this.upcoming(position);
+    for (const i of this.needed) {
       if (this.progress[i] === 1 && !this.buffers.has(i)) this.fetchBlock(i);
     }
-    return this.gain != null && !!this.buffers.get(at);
+    return this.gain != null && !!this.buffers.get(this.blockAt(position + 1e-6));
   }
 
   async fetchBlock(i) {
@@ -84,42 +127,74 @@ class Deck {
     }
     for (const old of this.buffers.keys()) {
       if (this.buffers.size * this.blockS <= KEEP_S) break;
-      if (!this.sources.has(old) && old !== i) this.buffers.delete(old);
+      if (!this.needed?.has(old) && old !== i) this.buffers.delete(old);
     }
   }
 
   start(position, when) {
     this.stop(when);
-    this.origin = when - position;
-    this.from = position;
-    this.schedule(position);
+    this.playing = true;
+    this.cursor = { at: this.exact(when), position: this.exact(position) };
+    this.schedule();
   }
 
-  /* Queue loaded blocks from `position` on; returns how far the song can play. */
-  schedule(position) {
-    for (let i = this.blockAt(position); i < this.count; i++) {
-      if (this.sources.has(i)) continue;
-      const buffer = this.buffers.get(i);
-      if (!buffer) return i * this.blockS;
-      const begins = this.origin + i * this.blockS;
-      const from = Math.max(begins, this.origin + position, this.ctx.currentTime);
-      const source = this.ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(this.loudness);
-      source.start(from, from - begins);
-      source.onended = () => {
-        if (this.sources.get(i) === source) this.sources.delete(i);
-        source.disconnect();
-      };
-      this.sources.set(i, source);
+  /* Put loaded audio on the clock, `ahead` seconds of it. */
+  schedule(ahead = SCHEDULE_S) {
+    const { ctx, cursor } = this;
+    const now = ctx.currentTime;
+    this.pieces = this.pieces.filter((p, i) => i === this.pieces.length - 1 || p.at + p.length > now);
+    while (cursor.at < now + ahead && cursor.position < this.duration - 1e-6) {
+      const { at, position } = cursor;
+      const limit = this.limit(position);
+      const block = this.blockAt(position + 1e-6);
+      const buffer = this.buffers.get(block);
+      if (!buffer) return;
+      const end = Math.min((block + 1) * this.blockS, limit);
+      const length = end - position;
+      const round = this.loop && Math.abs(end - Math.min(this.loop.end, this.duration)) < 1e-6
+        && position < this.loop.end;
+      // a tab in the background may come late: drop what should have sounded
+      const late = Math.max(0, now - at);
+      if (late < length) {
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        const seam = ctx.createGain();
+        if (cursor.seam) {
+          seam.gain.setValueAtTime(0, at);
+          seam.gain.linearRampToValueAtTime(1, at + FADE_IN_S);
+        }
+        if (round) {
+          seam.gain.setValueAtTime(1, Math.max(at + length - FADE_OUT_S, at + (cursor.seam ? FADE_IN_S : 0)));
+          seam.gain.linearRampToValueAtTime(0, at + length);
+        }
+        source.connect(seam).connect(this.loudness);
+        source.start(at + late, position - block * this.blockS + late, length - late);
+        source.onended = () => seam.disconnect();
+        this.pieces.push({ at, from: position, length, source });
+      }
+      cursor.at = at + length;
+      cursor.position = round ? this.loop.start : end;
+      cursor.seam = round;
     }
-    return this.duration;
+  }
+
+  get position() {
+    const now = this.ctx.currentTime;
+    const piece = this.pieces.findLast((p) => p.at <= now) || this.pieces[0];
+    if (!piece) return this.cursor.position;
+    // a start is scheduled slightly ahead: until then, still where it starts
+    return piece.from + Math.max(0, Math.min(now - piece.at, piece.length));
+  }
+
+  /* True once everything on the clock has been played. */
+  get ranOut() {
+    return this.ctx.currentTime >= this.cursor.at - 0.01;
   }
 
   stop(when = 0) {
-    for (const source of this.sources.values()) source.stop(when);
-    this.sources.clear();
-    this.origin = null;
+    for (const { source } of this.pieces) source.stop(when);
+    this.pieces = [];
+    this.playing = false;
   }
 
   fade(from, to, when) {
@@ -145,6 +220,7 @@ class Player {
     this.wantsPlay = true; // until the user pauses
     this.held = 0;         // position while not sounding
     this.ratio = { back: 1, forward: 2 };
+    this.loop = null;      // { start, end } in seconds: play this over and over
     this.volumeValue = 1;
     setInterval(() => this.tick(), 40);
   }
@@ -165,14 +241,16 @@ class Player {
 
   /* The take the screen should show: the newest one. */
   get shown() { return this.next || this.deck; }
-  get sounding() { return this.deck?.origin != null; }
+  get sounding() { return !!this.deck?.playing; }
   get waiting() { return this.wantsPlay && !!this.shown && !this.sounding; }
 
   get position() {
-    if (!this.sounding) return this.held;
-    // a start is scheduled slightly ahead: until then, still where it starts
-    const at = Math.max(this.ctx.currentTime - this.deck.origin, this.deck.from);
-    return Math.min(at, this.deck.duration);
+    return this.sounding ? this.deck.position : this.held;
+  }
+
+  /* What the renderer should know about what is wanted first. */
+  get aims() {
+    return { ...this.ratio, loop: this.loop && [this.loop.start, this.loop.end] };
   }
 
   /* Go on with this take from where the playhead is, or from `position`. */
@@ -180,6 +258,7 @@ class Player {
     this.init();
     if (this.wantsPlay) this.ctx.resume();
     const deck = new Deck(this.ctx, this.volumeNode, this.curve, info);
+    deck.loop = this.loop;
     this.next?.dispose();
     this.next = deck;
     this.jump = position; // where to enter it; null: wherever the old one is
@@ -217,7 +296,7 @@ class Player {
     const deck = this.deck;
     if (!deck || !this.wantsPlay) return;
     const position = this.position;
-    if (deck.origin == null) {
+    if (!deck.playing) {
       if (deck.prepare(position)) {
         deck.start(position, this.ctx.currentTime + 0.03);
         this.onchange();
@@ -225,13 +304,14 @@ class Player {
       return;
     }
     deck.prepare(position);
-    const playable = deck.schedule(position);
-    if (position >= deck.duration - 0.01) {
+    deck.schedule();
+    if (!deck.ranOut) return;
+    if (deck.cursor.position >= deck.duration - 0.01) {
       this.halt(0);
       this.wantsPlay = false;
       this.finished = true;
-    } else if (position >= playable - 0.01) {
-      this.halt(playable); // caught up with the renderer
+    } else {
+      this.halt(deck.cursor.position); // caught up with the renderer
     }
   }
 
@@ -251,7 +331,7 @@ class Player {
     if (!next.prepare(at)) return;
     if (this.wantsPlay) {
       const when = this.ctx.currentTime + lead;
-      next.start(this.jump == null && this.sounding ? Math.min(at + lead, next.duration) : at, when);
+      next.start(this.jump == null && this.sounding ? next.advance(at, lead) : at, when);
       next.fade(0, 1, when);
       if (old) {
         old.fade(1, 0, when);
@@ -297,11 +377,36 @@ class Player {
     this.onchange();
   }
 
+  /* Loop this stretch; null to stop looping. Going on where it is, unless
+   * that is outside. */
+  setLoop(loop) {
+    const deck = this.shown;
+    if (loop && deck) {
+      loop = { start: deck.exact(Math.max(0, loop.start)),
+               end: deck.exact(Math.min(loop.end, deck.duration)) };
+      if (loop.end - loop.start < 0.05) loop = null;
+    }
+    this.loop = loop;
+    for (const d of [this.deck, this.next]) if (d) d.loop = loop;
+    const position = this.position;
+    if (loop && (position < loop.start || position >= loop.end)) {
+      this.finished = false;
+      this.seek(loop.start);
+      return;
+    }
+    if (this.sounding) { // what is on the clock already may go the wrong way
+      const lead = 0.03;
+      this.deck.start(this.deck.advance(position, lead), this.ctx.currentTime + lead);
+    }
+    if (deck && !deck.done) this.aim(deck, position);
+    this.onchange();
+  }
+
   aim(deck, playhead) {
     return fetch("/api/playhead", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ take: deck.info.take, playhead, ...this.ratio }),
+      body: JSON.stringify({ take: deck.info.take, playhead, ...this.aims }),
     });
   }
 

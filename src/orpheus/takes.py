@@ -134,15 +134,21 @@ class Take:
         }
 
     # --- what to render next ------------------------------------------------
-    def set_playhead(self, seconds: float, back: float = 1, forward: float = 2) -> None:
-        """Render outward from here, `forward` blocks ahead for every `back` behind."""
-        block = int(max(0.0, seconds) * SR) // self.block_frames
-        self._playhead = (block, max(0.0, back), max(0.0, forward))
+    def set_playhead(self, seconds: float, back: float = 1, forward: float = 2,
+                     loop: tuple[float, float] | None = None) -> None:
+        """Render outward from here, `forward` blocks ahead for every `back`
+        behind; but first what `loop` (start, end) plays over and over."""
+        def block(s: float) -> int:
+            return int(max(0.0, s) * SR) // self.block_frames
+
+        self._playhead = (block(seconds), max(0.0, back), max(0.0, forward))
+        self._loop = range(block(loop[0]), block(loop[1]) + 1) if loop else range(0)
 
     def wanted(self) -> Iterator[Task]:
         """The unfinished blocks, most wanted first."""
         start, back, forward = self._playhead
-        for i in spread(start, len(self.blocks), back, forward):
+        order = spread(start, len(self.blocks), back, forward)
+        for i in sorted(order, key=lambda i: i not in self._loop):
             if not self.blocks[i].done:
                 yield self.blocks[i]
 

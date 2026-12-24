@@ -27,6 +27,7 @@
       <input type="range" id="volume" min="0" max="1" step="0.01" value="1"
              title="volume" aria-label="Volume">
     </div>
+    <button id="unloop" hidden title="stop looping (Esc)"></button>
     <div id="render-line">
       <span id="rendered"></span>
       <a id="download" hidden download>download WAV</a>
@@ -49,9 +50,10 @@
     <div id="arrangement">
       <div id="timeline-head">song</div>
       <div id="timeline" role="slider" tabindex="0" aria-label="Song position"
-           title="filled = rendered. Click to play from there; rendering follows.">
+           title="filled = rendered. Click to play from there, drag to loop (Shift: not in whole bars)">
         <canvas></canvas>
       </div>
+      <div id="loop" hidden></div>
       <div id="playhead" hidden></div>
     </div>
     <div id="editor" hidden></div>

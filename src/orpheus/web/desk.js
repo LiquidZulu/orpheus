@@ -12,9 +12,11 @@ const desk = {
   duration: 0,
   selected: null,
   solo: new Set(),
+  loop: null,        // { start, end, bars } in seconds
   lanes: new Map(),  // part -> its elements
   onsolo: () => {},
-  onseek: () => {},
+  onseek: () => {},          // (seconds)
+  onloop: () => {},          // ({ start, end } in seconds)
 
   /* Show these tracks. The doc's own values are in `docSpec`. */
   show(tracks, docSpec) {
@@ -45,9 +47,7 @@ const desk = {
 
   addLane(track) {
     const { name } = track;
-    const title = el("button", { className: "lane-name", textContent: name,
-                                 title: "open its sound" });
-    title.addEventListener("click", () => this.select(this.selected === name ? null : name));
+    const title = el("button", { className: "lane-name", textContent: name });
     const sound = el("span", { className: "lane-sound" });
     const mute = el("button", { className: "ms", textContent: "M",
                                 title: "part off (saved with the doc)" });
@@ -62,10 +62,15 @@ const desk = {
       for (const t of this.tracks) this.refreshLane(t);
       this.onsolo();
     });
-    const head = el("div", { className: "lane-head" }, title, mute, solo, sound);
+    const head = el("div", { className: "lane-head", title: "open its sound" },
+                    title, mute, solo, sound);
+    // anywhere on it; the name is a button for the keyboard's sake
+    head.addEventListener("click", (e) => {
+      if (!e.target.closest(".ms")) this.select(this.selected === name ? null : name);
+    });
     const canvas = el("canvas");
     const lane = el("div", { className: "lane" }, canvas);
-    lane.addEventListener("pointerdown", (e) => this.seekTo(e, lane));
+    this.makeScrubber(lane);
     head.style.setProperty("--part", color(name));
     $("#arrangement").insertBefore(head, $("#playhead"));
     $("#arrangement").insertBefore(lane, $("#playhead"));
@@ -122,9 +127,57 @@ const desk = {
     }
   },
 
-  seekTo(e, box) {
-    const { left, width } = box.getBoundingClientRect();
-    this.onseek((e.clientX - left) / width);
+  /* Click to go there; drag to loop a stretch, in whole bars unless Shift
+   * is down. */
+  makeScrubber(box) {
+    const seconds = (e) => {
+      const { left, width } = box.getBoundingClientRect();
+      return Math.min(1, Math.max(0, (e.clientX - left) / width)) * this.duration;
+    };
+    let from = null;   // { x, at } where the button went down
+    let drawn = null;  // the loop being drawn, once it is a drag
+    box.addEventListener("pointerdown", (e) => {
+      if (e.button || !this.duration) return;
+      box.setPointerCapture(e.pointerId);
+      from = { x: e.clientX, at: seconds(e) };
+      drawn = null;
+    });
+    box.addEventListener("pointermove", (e) => {
+      if (!from || (!drawn && Math.abs(e.clientX - from.x) < 5)) return;
+      drawn = this.stretch(from.at, seconds(e), !e.shiftKey);
+      this.showLoop(drawn);
+    });
+    box.addEventListener("pointerup", (e) => {
+      if (!from) return;
+      if (drawn) this.onloop(drawn);
+      else this.onseek(seconds(e));
+      from = null;
+    });
+    box.addEventListener("pointercancel", () => {
+      from = null;
+      this.showLoop(this.loop);
+    });
+  },
+
+  /* The bars that a drag from `a` to `b` touches, or exactly that stretch. */
+  stretch(a, b, bars) {
+    let [start, end] = a < b ? [a, b] : [b, a];
+    if (bars) {
+      const bar = 4 * 60 / this.bpm;
+      start = Math.floor(start / bar + 0.01) * bar;
+      end = Math.min(Math.ceil(end / bar - 0.01) * bar, this.duration);
+    }
+    return { start, end, bars };
+  },
+
+  showLoop(loop) {
+    const mark = $("#loop");
+    mark.hidden = !loop || !this.duration;
+    if (mark.hidden) return;
+    const lane = $("#timeline");
+    const x = (s) => s / this.duration * lane.clientWidth;
+    mark.style.left = `${lane.offsetLeft + x(loop.start)}px`;
+    mark.style.width = `${x(loop.end - loop.start)}px`;
   },
 
   /* ------------------------------------------------------------ editor */
