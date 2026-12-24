@@ -1,22 +1,19 @@
 """Localhost audition server: tweak dials, re-render, listen, save.
 
-Zero dependencies: stdlib http.server with a JSON API. Renders are
-serialized behind a lock; the content-addressed cache makes repeat
-renders of unchanged stems nearly instant.
+Zero dependencies: stdlib http.server with a JSON API. A new render starts
+right away, even over one still running: the pipeline shares whatever they
+have in common through the content-addressed cache.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import gm, paths, pipeline, schema
 from .composer.drums import STYLE_NAMES
-
-_render_lock = threading.Lock()
 
 # Declarative dial layout; the UI renders this generically. `path` is a
 # dot-path into live overrides ("" level = cue macro).
@@ -191,10 +188,10 @@ class Handler(BaseHTTPRequestHandler):
         f = (paths.build_dir() / rel).resolve()
         if not str(f).startswith(str(paths.build_dir().resolve())) or not f.exists():
             return self.send_error(404)
-        data = f.read_bytes()
+        size = f.stat().st_size
         ctype = "audio/wav"
         rng_header = self.headers.get("Range")
-        start, end = 0, len(data) - 1
+        start, end = 0, size - 1
         status = 200
         if rng_header:
             m = re.match(r"bytes=(\d*)-(\d*)", rng_header)
@@ -204,15 +201,22 @@ class Handler(BaseHTTPRequestHandler):
                 if m.group(2):
                     end = min(int(m.group(2)), end)
                 status = 206
-        chunk = data[start:end + 1]
+        left = max(0, end - start + 1)
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-        self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(left))
         self.end_headers()
-        self.wfile.write(chunk)
+        try:
+            with open(f, "rb") as src:
+                src.seek(start)
+                while left > 0 and (chunk := src.read(min(left, 1 << 20))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the player moved on to another render
 
     # ----------------------------------------------------------------- POST
     def do_POST(self):
@@ -231,8 +235,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             video = schema.load_video(payload["video"])
             overrides = payload.get("overrides") or {}
-            with _render_lock:
-                manifest = pipeline.render_cue(video, payload["cue"], overrides)
+            manifest = pipeline.render_cue(video, payload["cue"], overrides)
             spec, cue, _ = schema.resolve_cue(video, payload["cue"], overrides)
             manifest["audio_url"] = "/audio/" + manifest["wav"]
             manifest["resolved"] = _strip_private(spec)

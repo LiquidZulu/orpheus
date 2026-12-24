@@ -223,7 +223,7 @@ function showWarnings(warnings) {
 function scheduleRender() {
   if (!$("#auto-render").checked) return;
   clearTimeout(state.pendingTimer);
-  state.pendingTimer = setTimeout(render, 500);
+  state.pendingTimer = setTimeout(render, 100);
 }
 
 async function render() {
