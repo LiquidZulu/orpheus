@@ -59,15 +59,23 @@ from there. Click anywhere in the tracks to jump, or drag to loop those bars
 to end it. Space plays and pauses. Change something
 while it plays and the music carries on, switching over at the same spot.
 
-- **Tracks:** a lane of notes per part. **M** turns a part off, **S** plays it
+Most settings are drawn as what they do: an equalizer over the live spectrum,
+envelopes, drum hits, the level at which each part joins the arrangement. Drag
+their points, or turn the knobs beside them. **Press a knob and drag any way**:
+the cursor hides, never runs out of screen, and comes back where it was. **Shift**
+is ten times finer, Esc takes it back, a double-click returns to the doc's value,
+and numbers can be typed. You hear it as you turn.
+
+- **Tracks:** a lane of notes per part, with its volume and pan. **M** turns a part off, **S** plays it
   alone (and then *download* gives you just that part). Click its box to open it.
 - **Sound:** pick a synth or an instrument and turn its knobs, such as the
   harshness of a wave or the length of a kick. Every synth brings its own.
-- **Channel:** volume, reverb, drive, cuts, pan and width.
+- **Channel:** equalizer (double-click adds a band, scrolling on one makes it
+  narrower), volume, stereo, reverb and drive.
 - **Pattern** (drums): what the style plays, to draw on. Drag to draw or erase.
 - **Song dials** below: vibe, tempo, harmony, master.
 
-Numbers can be typed; double-click a name to undo it. The history goes back to
+The history goes back to
 an earlier take, dials included. **Save to doc** writes your changes into the
 video JSON as cue `overrides`, so the CLI renders exactly what you heard, and an
 LLM can go on from there: everything on the page is a line in the docs.

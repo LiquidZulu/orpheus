@@ -190,8 +190,11 @@ defaults are the sound as its maker meant it.
   Knobs belong to one sound: don't combine them with a list of `aux_patch`
   options, unless every option has them with a similar range.
 - `strip`: `drive` 0-1 (harshness for any sound), `low_cut_hz` 0-2000,
-  `high_cut_hz` 200-20000, `pan` -1..1, `width` 0-2 (1 = as it is). E.g. a
-  muffled, narrow arp: `"strip": {"high_cut_hz": 1800, "width": 0.4}`.
+  `high_cut_hz` 200-20000, `pan` -1..1, `width` 0-2 (1 = as it is), and `eq`,
+  up to 8 bands of `type` (`peak`, `low_shelf`, `high_shelf`), `hz`, `db` -24..24
+  and `q` 0.1-12 (higher is narrower). E.g. a muffled, narrow arp that leaves
+  room for the piano: `"strip": {"high_cut_hz": 1800, "width": 0.4,
+  "eq": [{"type": "peak", "hz": 500, "db": -5, "q": 1}]}`.
 
 Part-specific keys:
 
@@ -244,6 +247,7 @@ Part-specific keys:
 | `compress` | 0-1 | bus compression amount |
 | `saturation` | 0-1 | tape/analog harmonic warmth |
 | `wow_flutter` | 0-1 | tape pitch instability (lofi!) |
+| `eq` | bands | an equalizer on the whole mix, as in a part's `strip` |
 | `pump` | 0-1 | sidechain-style ducking of pads/chords on each beat |
 
 ### mix

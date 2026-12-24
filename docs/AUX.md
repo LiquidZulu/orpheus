@@ -148,7 +148,20 @@ s.saw().lpf(param("brightness", 92, 62, 125), 0.3)   // name, default, min, max
 
 In the patch that is just a number. The studio builds the patch's panel from
 these calls, and docs set them under the part's `synth`. Shared names help
-(`harshness`, `brightness`, `attack`, `echo`), and the default should be the
+(`harshness`, `brightness`, `attack`, `echo`), and are also how the studio finds
+knobs that make a picture together:
+
+| Names | Shown as |
+|---|---|
+| `brightness` (semitones) and `resonance` | a filter curve over the live spectrum |
+| `attack`, `decay`, `sustain`, `release` | an envelope |
+| `echo` and `echo_repeats` | the echoes |
+| `harshness` and `metal` | an FM wave |
+| `<drum>_length`, with any of `_pitch`, `_punch`, `_noise`, `_click`, `_harshness` | that drum's hit |
+| two or more `<drum>_level` | the kit's faders |
+| `harshness` 0..1 by itself | the bend of `shape()` |
+
+Any other knob is a plain one. The default should be the
 sound you want: it is also what the loudness match is measured with.
 
 ### Writing patches that cut well

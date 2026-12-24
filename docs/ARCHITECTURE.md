@@ -24,9 +24,10 @@ composer.compose         bars/bpm chosen so the piece ends exactly on the
 stems.py                 each stem in sections of about 6 s, cut where the
                          fewest notes sound: libfluidsynth (synth.py), or
                          the aux renderer (backends.py) plus a loudness trim
-takes.py                 the song in blocks (2 s), each mixed from the
-                         sections around it by the native kernel: strips, gains,
-                         reverb, sidechain pump, texture, saturation,
+stems.Track              each stem after its own effects (equalizer, drive,
+                         cuts, stereo, reverb), in pieces of 6 s
+takes.py                 the song in blocks (2 s), each mixed from the tracks
+                         around it by the native kernel: gains, sidechain pump, texture, saturation,
                          wow/flutter, highpass, lowpass, glue reverb, compand
 scheduler.py             what to render next
 kernel.export            loudness gain, limiter -> 24-bit WAV
@@ -39,6 +40,7 @@ but a few seconds of lead-in, so they render in parallel and in any order.
 Workers have no queue: a free one asks the current take for the block it
 wants most, which is the nearest unfinished one to the playhead, `forward`
 ahead for every `back` behind, and starts on whatever that block still needs.
+While any block of a loop is missing, only the loop is worked on.
 
 **A piece must never depend on when it was rendered, or on the rest of the
 song.** That is what keeps the result byte-identical whatever the playhead
@@ -87,7 +89,9 @@ Content-addressed under `build/cache/`:
 
 - `stems/<key>/`: sections, keyed on (engine version, notes, instrument and
   soundfont, or job, patch and aux build);
-- `blocks/<key>/`: mixed blocks, keyed on (stem keys, gains, reverbs, mix fx,
+- `tracks/<key>/`: a stem with its own effects, keyed on (stem, strip, reverb):
+  changing one part leaves the others alone;
+- `blocks/<key>/`: mixed blocks, keyed on (tracks, gains, mix fx,
   texture, length), raw f32 with their energy at the end. Loudness is not in
   the key: it is only a gain;
 - `textures/`: loops, keyed on (kind, seeds).
@@ -112,6 +116,9 @@ server-sent events. `desk.py` describes the dials and tracks, and the page
   name in `takes.TEXTURE_KINDS`.
 - New dial: one entry in `desk.py` (path must exist in schema).
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).
+- New picture: for one setting, a `look` in `web/looks.js`; for several, a shape
+  in `web/shapes.js` and an item naming them in `desk.py`. A setting should look
+  like what it does; a plain knob is for what has no picture.
 - New part behaviour: `composer/parts.py`, consume a new spec key with a
   default in `schema.GENRE_DEFAULTS`.
 - Bump `paths.ENGINE_VERSION` whenever generation logic changes, so caches
