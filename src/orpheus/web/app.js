@@ -61,7 +61,10 @@ async function selectCue(video, cue, { autorender = true } = {}) {
   const data = await api(`/api/resolve?video=${encodeURIComponent(video)}&cue=${encodeURIComponent(cue)}`);
   if (state.video !== video || state.cue !== cue) return; // picked another meanwhile
   state.docSpec = data.spec;
-  store.base = {};
+  store.base = { automation: data.spec.automation };
+  automation.point = null;
+  automation.written = {};
+  automation.errors = {};
   for (const { items } of catalog.controls) {
     for (const { path } of items.flatMap(settingsIn)) {
       store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
@@ -87,7 +90,7 @@ function showUnsaved() {
   $("#save-btn").textContent = n ? `Save to doc (${n})` : "Save to doc";
 }
 
-store.onchange = (paths = [], live = false) => {
+store.onchange = (paths = [], live = false, quiet = false) => {
   for (const path of paths) {
     // another synth has other knobs: drop what was set on the old one
     const [, part] = path.match(/^(parts\.\w+)\.aux_patch$/) || [];
@@ -97,8 +100,9 @@ store.onchange = (paths = [], live = false) => {
       if (p.startsWith(`${part}.synth.`)) delete store.overrides[p];
     }
   }
-  desk.tracks.forEach((t) => desk.refreshLane(t));
+  desk.refresh();
   showUnsaved();
+  if (quiet) return desk.drawLanes(); // it looks different and sounds the same
   if (!$("#auto-render").checked) return;
   if (live) return renderWhileDragging();
   clearTimeout(state.dragTimer);
@@ -152,24 +156,28 @@ async function showTake(take, song) {
   state.song = song;
   state.take = take.take;
   showWarnings(take.warnings);
+  automation.written = take.curves;
+  automation.errors = take.curve_errors;
+  automation.span = take.duration + 3; // automation.TAIL_S
   desk.show(take.tracks, state.docSpec);
-  const barS = 4 * 60 / take.bpm;
+  const barAt = (bar) => take.bar_times[Math.min(bar, take.bar_times.length - 1)];
   $("#meta").textContent =
     `${take.bpm} bpm · ${take.key} · ${take.bars} bars\n`
     + (take.form ? Object.entries(take.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n")
                  : `progression: ${take.progression.join(" → ")}`)
     + "\nnotes: " + Object.entries(take.stems).map(([n, s]) => `${n} ${s.notes}`).join(", ");
   const sections = take.sections.map((s) => ({
-    start: s.start_bar * barS, length: s.bars * barS, mult: s.mult,
+    start: barAt(s.start_bar), length: barAt(s.start_bar + s.bars) - barAt(s.start_bar), mult: s.mult,
     name: s.name + (s.letter ? ` ${s.letter}` : ""),
   }));
   try {
     const notes = await api(`/api/notes?take=${take.take}`);
     if (state.take !== take.take) return;
-    const { bpm } = desk;
-    desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm });
+    const { barTimes } = desk;
+    const beat = 60 / (desk.bpm || take.bpm);
+    desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm, barTimes: take.bar_times });
     const { loop } = desk; // other bars at another tempo
-    if (loop?.bars && bpm !== take.bpm) setLoop(desk.stretch(...middle(loop, 60 / bpm), true));
+    if (loop?.bars && !same(barTimes, take.bar_times)) setLoop(desk.stretch(...middle(loop, beat), true));
     else desk.showLoop(loop);
     drawTimeline();
   } catch (e) {
@@ -194,6 +202,9 @@ function pushHistory(take) {
 function describeChange([path, value]) {
   const [, part, rest] = path.match(/^parts\.(\w+)\.(?:synth\.|strip\.)?(\w+)$/)
     || [null, "", path.split(".").pop()];
+  if (path === "automation") return value.length ? value.map((l) =>
+    `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
+  if (path.endsWith(".look")) return "";
   if (rest === "grid") return value ? "drums drawn" : "drum style";
   if (rest === "eq") return `${part || "master"} eq`;
   if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
@@ -239,8 +250,10 @@ const player = new Player({
   onerror: (message) => setStatus("error: " + message, "err"),
 });
 
-function clock(s) {
-  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function clock(s, digits = 0) {
+  const f = 10 ** digits;
+  const whole = Math.floor(s * f + 1e-6) / f;
+  return `${Math.floor(whole / 60)}:${(whole % 60).toFixed(digits).padStart(digits ? 3 + digits : 2, "0")}`;
 }
 
 /* Everything that changes when a take progresses or the transport does. */
@@ -304,8 +317,9 @@ function followPlayhead() {
     lane.setAttribute("aria-valuemax", Math.round(deck.duration));
     lane.setAttribute("aria-valuenow", Math.round(at));
     lane.setAttribute("aria-valuetext", clock(at));
+    automation.follow(at);
     drawPictures();
-    pattern.follow(player.sounding ? at : null, desk.bpm);
+    pattern.follow(player.sounding ? at : null);
   }
   requestAnimationFrame(followPlayhead);
 }
@@ -319,8 +333,7 @@ function setLoop(loop) {
   const button = $("#unloop");
   button.hidden = !loop;
   if (!loop) return;
-  const bar = 4 * 60 / desk.bpm;
-  const [first, last] = [Math.round(loop.start / bar) + 1, Math.round(loop.end / bar)];
+  const [first, last] = [Math.round(desk.beatAt(loop.start) / 4) + 1, Math.round(desk.beatAt(loop.end) / 4)];
   button.textContent = "looping " + (!loop.bars ? `${clock(loop.start)}–${clock(loop.end)}`
     : first >= last ? `bar ${first}` : `bars ${first}–${last}`) + "  ✕";
 }
@@ -382,7 +395,7 @@ async function save() {
     const { solo } = desk;
     await selectCue(state.video, state.cue, { autorender: false });
     desk.solo = solo;
-    desk.tracks.forEach((t) => desk.refreshLane(t));
+    desk.refresh();
     setStatus("saved to " + res.path.split("/").pop());
   } catch (e) {
     setStatus("save failed: " + e.message, "err");
@@ -423,9 +436,9 @@ async function boot() {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dragging) setLoop(null); });
   // Space plays and pauses wherever the focus is, before a menu or button can
-  // take it for itself. (They still have Enter.) Only a seed may contain one.
+  // take it for itself. (They still have Enter.) Only text may contain one.
   const isSpace = (e) => e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey
-    && !e.target.closest?.(".seedbox input");
+    && !e.target.closest?.(".seedbox input, input.name, textarea");
   for (const type of ["keydown", "keyup"]) { // buttons act on the way up
     document.addEventListener(type, (e) => {
       if (!isSpace(e)) return;
@@ -435,6 +448,7 @@ async function boot() {
     }, true);
   }
 
+  automation.learn(catalog.controls.flatMap((g) => g.items));
   $("#controls").append(...catalog.controls.map((g) => controlGroup(g.group, g.items)));
   setUpPlayer();
   if (!videos.length) {

@@ -63,11 +63,11 @@ const looks = {
   },
   // the level over two beats
   pump(g, w, h, v) {
-    const beat = 60 / (desk.bpm || 90);
+    const beat = 60 / (desk.bpmAt(player.position) || 90);
     plot(g, w, h, (t) => 0.95 * (1 - 0.75 * v * Math.exp(-((t * 2) % 1) * beat / 0.09)), { points: 160 });
     if (!player.sounding) return;
     g.fillStyle = "#e8a33d";
-    g.fillRect(8 + (player.position / beat % 2) / 2 * (w - 16), 6, 1.5, h - 12);
+    g.fillRect(8 + (desk.beatAt(player.position) % 2) / 2 * (w - 16), 6, 1.5, h - 12);
   },
   wobble: (g, w, h, v) => plot(g, w, h, (t) => 0.5 + v * (0.34 * Math.sin(t * 9) + 0.1 * Math.sin(t * 90)),
     { points: 160 }),
@@ -148,11 +148,13 @@ function lookControl(item) {
   const { get, set, reset } = setting(item.path);
   const canvas = picture("look", item.label, (g, w, h) => {
     const part = partOf(item.path);
-    g.strokeStyle = store.changed(item.path) ? "#e8a33d" : part && part !== "texture"
+    const lane = automation.active(item.path);
+    g.strokeStyle = lane ? laneColor(lane) : store.changed(item.path) ? "#e8a33d" : part && part !== "texture"
       ? hex(part) : "#5fb3a1";
     looks[item.look](g, w, h, get(), item);
   });
-  turnable(canvas, item, { get, set, });
+  canvas.dataset.knob = item.path;
+  turnable(canvas, item, { get, set });
   canvas.addEventListener("dblclick", reset);
   const turn = knob(item, { get, set, reset });
   const val = numberBox(item, { get, set });
@@ -166,13 +168,4 @@ function lookControl(item) {
   };
 }
 
-/* A part's colour as #rrggbb, which can take an alpha behind it. */
-function hex(part) {
-  const [h, s, l] = [HUES[part], 0.6, 0.62];
-  const f = (n) => {
-    const k = (n + h / 30) % 12;
-    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-    return Math.round(255 * c).toString(16).padStart(2, "0");
-  };
-  return `#${f(0)}${f(8)}${f(4)}`;
-}
+

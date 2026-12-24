@@ -3,14 +3,48 @@
 "use strict";
 
 const HUES = { pad: 205, chords: 265, bass: 25, arp: 165, melody: 45, drums: 345 };
-const color = (part, light = 65, alpha = 1) => `hsl(${HUES[part]} 60% ${light}% / ${alpha})`;
+const PART_LIGHT = 62;
+
+/* How the user likes a part to look: { name, color, height }. */
+const partLook = (part) => store.rest(`parts.${part}.look`) || {};
+const partName = (part) => partLook(part).name || part;
+
+/* A part's colour as [hue, saturation, light], the user's or its own. */
+function tone(part) {
+  const own = partLook(part).color;
+  if (!own) return [HUES[part], 60, PART_LIGHT];
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(own.slice(i, i + 2), 16) / 255);
+  const [hi, lo] = [Math.max(r, g, b), Math.min(r, g, b)];
+  const [l, d] = [(hi + lo) / 2, hi - lo];
+  if (!d) return [0, 0, 100 * l];
+  const h = hi === r ? (g - b) / d : hi === g ? 2 + (b - r) / d : 4 + (r - g) / d;
+  return [(h * 60 + 360) % 360, 100 * d / (1 - Math.abs(2 * l - 1)), 100 * l];
+}
+
+/* Lighter or darker, for a part whose own colour is about 62. */
+function color(part, light = 65, alpha = 1) {
+  const [h, s, l] = tone(part);
+  return `hsl(${h} ${s}% ${clamp(light + (l - PART_LIGHT) * 0.7, 12, 94)}% / ${alpha})`;
+}
+
+/* The same as #rrggbb, which can take an alpha behind it. */
+function hex(part) {
+  const [h, s, l] = tone(part).map((v, i) => (i ? v / 100 : v));
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(255 * c).toString(16).padStart(2, "0");
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
 
 const desk = {
   tracks: [],        // from the server (desk.py), for the take on screen
   notes: {},
   sections: [],
   duration: 0,
-  selected: null,
+  barTimes: [0, 1],  // when each bar begins, in seconds
+  selected: null,    // a part, or "automation:<knob>"
   solo: new Set(),
   loop: null,        // { start, end, bars } in seconds
   lanes: new Map(),  // part -> its elements
@@ -22,10 +56,17 @@ const desk = {
   show(tracks, docSpec) {
     this.tracks = tracks;
     for (const track of tracks) this.adoptDefaults(track, docSpec);
+    for (const track of tracks) automation.learn(Object.values(track.groups).flat(), `parts.${track.name}.`);
     if (!this.lanes.size) for (const track of tracks) this.addLane(track);
-    for (const track of tracks) this.refreshLane(track);
-    this.showEditor();
+    this.refresh();
     refreshControls();
+  },
+
+  /* The lanes and the editor, after any change. */
+  refresh() {
+    for (const track of this.tracks) this.refreshLane(track);
+    this.arrange();
+    this.showEditor();
   },
 
   /* A knob nobody set stands at its own default. */
@@ -47,6 +88,7 @@ const desk = {
     store.base[path] = part.aux_patch || "";
     if (track.source.instrument) store.base[track.source.instrument] = part.instrument;
     store.base[`parts.${track.name}.enabled`] = !!part.enabled;
+    store.base[`parts.${track.name}.look`] = part.look || {};
     if (track.pattern) store.base[track.pattern.path] = part.grid ?? null;
   },
 
@@ -58,7 +100,7 @@ const desk = {
 
   addLane(track) {
     const { name } = track;
-    const title = el("button", { className: "lane-name", textContent: name });
+    const title = el("button", { className: "lane-name" });
     const sound = el("span", { className: "lane-sound" });
     const mute = el("button", { className: "ms", textContent: "M",
                                 title: "part off (saved with the doc)" });
@@ -85,13 +127,102 @@ const desk = {
     head.addEventListener("click", (e) => {
       if (!e.target.closest(".ms, .knob")) this.select(this.selected === name ? null : name);
     });
+    this.makeStylable(head, () => this.select(name));
     const canvas = el("canvas");
     const lane = el("div", { className: "lane" }, canvas);
     this.makeScrubber(lane);
-    head.style.setProperty("--part", color(name));
-    $("#arrangement").insertBefore(head, $("#playhead"));
-    $("#arrangement").insertBefore(lane, $("#playhead"));
     this.lanes.set(name, { head, title, sound, mute, solo, lane, canvas });
+  },
+
+  /* A double-click on a lane's name, or the right button on its box, is for
+   * how it looks: the first things in its editor. */
+  makeStylable(head, open) {
+    const style = () => {
+      open();
+      const name = $("#editor input.name");
+      name?.focus();
+      name?.select();
+    };
+    head.querySelector(".lane-name").addEventListener("dblclick", style);
+    head.addEventListener("contextmenu", (e) => {
+      if (e.target.closest("[data-knob]")) return; // that has a menu of its own
+      e.preventDefault();
+      openMenu(e.clientX, e.clientY, head.querySelector(".lane-name").textContent,
+        [{ label: "name, colour and height…", run: style }, ...(head.more?.() || [])]);
+    });
+  },
+
+  /* ------------------------------------------------------ automation lanes */
+  curves: new Map(), // knob -> the elements of its lane
+
+  addCurve(knob) {
+    const title = el("button", { className: "lane-name" });
+    const about = el("span", { className: "lane-sound" });
+    const mute = el("button", { className: "ms", textContent: "M", title: "let go of the knob: back to where it was set" });
+    mute.addEventListener("click", () => automation.change(knob, { muted: !automation.lane(knob).muted }));
+    const head = el("div", { className: "lane-head curve", title: "open this automation" }, title, mute, about);
+    const key = `automation:${knob}`;
+    head.addEventListener("click", (e) => {
+      if (!e.target.closest(".ms")) this.select(this.selected === key && e.detail < 2 ? null : key);
+    });
+    head.more = () => [
+      { label: automation.lane(knob).muted ? "unmute" : "mute", run: () => mute.click() },
+      { label: "remove", run: () => automation.remove(knob) }];
+    this.makeStylable(head, () => this.select(key));
+    const canvas = curveCanvas(knob);
+    const lane = el("div", { className: "lane curve" }, canvas);
+    this.curves.set(knob, { head, title, about, mute, lane, canvas });
+  },
+
+  /* Every lane in its place: a part's automation right under the part, the
+   * song's own at the end. */
+  arrange() {
+    const lanes = automation.lanes;
+    for (const [knob, { head, lane }] of this.curves) {
+      if (lanes.some((l) => l.knob === knob)) continue;
+      head.remove();
+      lane.remove();
+      this.curves.delete(knob);
+      if (this.selected === `automation:${knob}`) this.selected = null;
+    }
+    const order = [];
+    const add = ({ head, lane }) => order.push(head, lane);
+    const curves = (mine) => lanes.filter(mine).forEach((l) => {
+      if (!this.curves.has(l.knob)) this.addCurve(l.knob);
+      this.refreshCurve(l);
+      add(this.curves.get(l.knob));
+    });
+    for (const { name } of this.tracks) {
+      if (this.lanes.has(name)) add(this.lanes.get(name));
+      curves((l) => partOf(l.knob) === name);
+    }
+    curves((l) => !this.lanes.has(partOf(l.knob)));
+    // moved only when they must be: moving one ends a drag on it
+    const box = $("#arrangement");
+    const there = [...box.children].filter((c) => c.matches(".lane, .lane-head"));
+    if (there.length !== order.length || there.some((c, i) => c !== order[i])) {
+      order.forEach((c) => box.insertBefore(c, $("#loop")));
+    }
+    for (const { canvas } of this.curves.values()) canvas.redraw();
+  },
+
+  refreshCurve(lane) {
+    const { head, title, about, mute, lane: box } = this.curves.get(lane.knob);
+    const item = automation.knob(lane.knob);
+    const selected = this.selected === `automation:${lane.knob}`;
+    title.textContent = laneName(lane);
+    title.setAttribute("aria-expanded", selected);
+    about.textContent = automation.errors[lane.knob] ? `⚠ ${automation.errors[lane.knob]}`
+      : !item ? "⚠ not on this sound"
+      : lane.kind === "points" && !automation.fits(lane) ? "⚠ out of this knob's range" : `${lane.kind === "code" ? "ƒ " : "↗ "}${automation.title(lane.knob)}`;
+    mute.classList.toggle("on", lane.muted);
+    mute.setAttribute("aria-pressed", lane.muted);
+    head.classList.toggle("selected", selected);
+    head.style.setProperty("--part", laneColor(lane));
+    for (const e of [head, box]) {
+      e.classList.toggle("silent", lane.muted || !item);
+      e.dataset.height = lane.height || "normal";
+    }
   },
 
   refreshLane(track) {
@@ -99,6 +230,9 @@ const desk = {
     const on = !!store.get(`parts.${track.name}.enabled`);
     const solo = this.solo.has(track.name);
     const heard = on && (!this.solo.size || solo);
+    lane.title.textContent = partName(track.name);
+    lane.head.style.setProperty("--part", color(track.name));
+    for (const e of [lane.head, lane.lane]) e.dataset.height = partLook(track.name).height || "normal";
     lane.sound.textContent = track.sound.replaceAll("_", " ");
     lane.mute.classList.toggle("on", !on);
     lane.mute.setAttribute("aria-pressed", !on);
@@ -111,13 +245,45 @@ const desk = {
   },
 
   /* ------------------------------------------------------------- notes */
-  setSong({ notes, sections, duration, bpm }) {
-    Object.assign(this, { notes, sections, duration, bpm });
+  setSong({ notes, sections, duration, bpm, barTimes }) {
+    Object.assign(this, { notes, sections, duration, bpm, barTimes });
     this.drawLanes();
+  },
+
+  /* Beats and seconds; the tempo may move. */
+  beatAt(seconds) {
+    const t = this.barTimes;
+    let i = Math.max(0, t.findIndex((at) => at > seconds) - 1);
+    if (seconds >= t.at(-1)) i = t.length - 2;
+    return 4 * (i + (seconds - t[i]) / (t[i + 1] - t[i]));
+  },
+  secondsAt(beat) {
+    const t = this.barTimes;
+    const i = clamp(Math.floor(beat / 4), 0, t.length - 2);
+    return t[i] + (t[i + 1] - t[i]) * (beat / 4 - i);
+  },
+  bpmAt(seconds) {
+    const i = Math.floor(this.beatAt(seconds) / 4 + 1e-6);
+    const [a, b] = [this.secondsAt(4 * i), this.secondsAt(4 * i + 4)];
+    return this.bpm && b > a ? 240 / (b - a) : this.bpm;
+  },
+  /* The nearest beat, or end of the song. */
+  snap(seconds) {
+    const beat = this.secondsAt(Math.round(this.beatAt(seconds)));
+    return [0, this.duration].reduce((a, b) => (Math.abs(b - seconds) < Math.abs(a - seconds) ? b : a), beat);
   },
 
   drawLanes() {
     for (const [name, { canvas }] of this.lanes) this.drawLane(name, canvas);
+    for (const { canvas } of this.curves.values()) canvas.redraw();
+  },
+
+  drawSections(g, w, h) {
+    const x = (s) => s / this.duration * w;
+    this.sections.forEach((s, i) => {
+      g.fillStyle = i % 2 ? "#ffffff05" : "#ffffff0b";
+      g.fillRect(x(s.start), 0, x(s.length), h);
+    });
   },
 
   drawLane(name, canvas) {
@@ -125,10 +291,7 @@ const desk = {
     g.clearRect(0, 0, w, h);
     if (!this.duration) return;
     const x = (s) => s / this.duration * w;
-    this.sections.forEach((s, i) => {
-      g.fillStyle = i % 2 ? "#ffffff05" : "#ffffff0b";
-      g.fillRect(x(s.start), 0, x(s.length), h);
-    });
+    this.drawSections(g, w, h);
     const notes = this.notes[name];
     if (!notes?.length) return;
     // drums get a row per drum; the rest is by pitch
@@ -180,9 +343,8 @@ const desk = {
   stretch(a, b, bars) {
     let [start, end] = a < b ? [a, b] : [b, a];
     if (bars) {
-      const bar = 4 * 60 / this.bpm;
-      start = Math.floor(start / bar + 0.01) * bar;
-      end = Math.min(Math.ceil(end / bar - 0.01) * bar, this.duration);
+      start = this.secondsAt(4 * Math.floor(this.beatAt(start) / 4 + 0.01));
+      end = Math.min(this.secondsAt(4 * Math.ceil(this.beatAt(end) / 4 - 0.01)), this.duration);
     }
     return { start, end, bars };
   },
@@ -199,13 +361,15 @@ const desk = {
 
   /* ------------------------------------------------------------ editor */
   select(name) {
+    if (this.selected === name) return;
     this.selected = name;
-    for (const t of this.tracks) this.refreshLane(t);
-    this.showEditor();
+    this.refresh();
   },
 
   showEditor() {
     const editor = $("#editor");
+    const knob = this.selected?.match(/^automation:(.+)/)?.[1];
+    if (knob && automation.lane(knob)) return this.showAutomation(editor, knob);
     const track = this.tracks.find((t) => t.name === this.selected);
     editor.hidden = !track;
     if (!track) { this.shape = null; return; }
@@ -213,14 +377,30 @@ const desk = {
     const shape = JSON.stringify([track.name, track.sound, track.groups.Sound.length]);
     if (shape !== this.shape) {
       this.shape = shape;
-      editor.style.setProperty("--part", color(track.name));
+      const path = `parts.${track.name}.look`;
+      this.style = styleBar(() => ({ name: partName(track.name), color: hex(track.name), height: partLook(track.name).height }),
+        (values) => store.set(path, { ...partLook(track.name), ...values }, false, true));
       editor.replaceChildren(
-        el("h1", { textContent: track.name },
-          el("span", { className: "hint", textContent: "drag a knob or picture any way (Shift: finely); double-click to undo" })),
+        el("h1", {}, this.style,
+          el("span", { className: "hint", textContent: "drag a knob or picture any way (Shift: finely); double-click to undo; right-click to automate" })),
         ...(track.pattern ? [pattern.element] : []),
         ...Object.entries(track.groups).map(([title, items]) => controlGroup(title, items)));
     }
+    editor.style.setProperty("--part", color(track.name));
+    this.style.show();
     if (track.pattern) pattern.show(track.pattern);
+  },
+
+  showAutomation(editor, knob) {
+    editor.hidden = false;
+    const shape = `automation:${knob}/${!!automation.knob(knob)}`;
+    if (shape !== this.shape) {
+      this.shape = shape;
+      this.panel = automationEditor(knob);
+      editor.replaceChildren(...this.panel);
+    }
+    editor.style.setProperty("--part", laneColor(automation.lane(knob)));
+    this.panel.show();
   },
 };
 
@@ -386,9 +566,9 @@ const pattern = {
   },
 
   /* Light the column under the playhead. */
-  follow(position, bpm) {
-    if (!this.cells?.isConnected || !bpm) return;
-    const step = position == null ? null : Math.floor(position * bpm / 60 * 4) % this.length;
+  follow(position) {
+    if (!this.cells?.isConnected) return;
+    const step = position == null ? null : Math.floor(desk.beatAt(position) * 4 + 1e-6) % this.length;
     if (step === this.lit) return;
     this.cells.querySelectorAll(".now").forEach((c) => c.classList.remove("now"));
     if (step != null) {

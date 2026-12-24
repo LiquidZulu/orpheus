@@ -34,18 +34,33 @@ const store = {
   overrides: {},  // path -> the user's
   onchange: () => {},
 
-  get(path) { return path in this.overrides ? this.overrides[path] : this.base[path]; },
+  at: null,       // the moment a drag began, which is what it is about
+
+  /* What it is set to, and what it is right now: automation may move it. */
+  rest(path) { return path in this.overrides ? this.overrides[path] : this.base[path]; },
+  get(path) { return automation.over(path, this.rest(path)); },
   changed(path) { return path in this.overrides; },
 
-  set(path, value, live = false) { this.setAll({ [path]: value }, live); },
+  set(path, value, live = false, quiet = false) { this.setAll({ [path]: value }, live, quiet); },
 
-  /* Several at once, as one change. `live`: a drag that is still going on. */
-  setAll(values, live = false) {
+  /* Several at once, as one change. `live`: a drag that is still going on.
+   * `quiet`: something that is not heard. */
+  setAll(values, live = false, quiet = false) {
+    values = automation.take(values);
     for (const [path, value] of Object.entries(values)) {
       if (same(value, this.base[path])) delete this.overrides[path];
       else this.overrides[path] = value;
     }
-    this.onchange(Object.keys(values), live);
+    this.onchange(Object.keys(values), live, quiet);
+    refreshControls();
+  },
+
+  /* As it all was, for taking a drag back. */
+  snapshot() { return { ...this.overrides }; },
+  restore(overrides) {
+    const paths = new Set([...Object.keys(overrides), ...Object.keys(this.overrides)]);
+    this.overrides = overrides;
+    this.onchange([...paths]);
     refreshControls();
   },
   reset(paths) { this.setAll(Object.fromEntries(paths.map((p) => [p, this.base[p]]))); },
@@ -117,11 +132,15 @@ function grab(down, { move, end, slack = 0 }) {
     window.removeEventListener("pointerup", onup);
     window.removeEventListener("blur", onup);
     document.removeEventListener("pointerlockchange", onlock);
+    window.removeEventListener("keydown", onkey, true);
     if (document.pointerLockElement) document.exitPointerLock();
     end(moved, cancelled);
   };
   const onup = () => finish(false);
   const onlock = () => { if (locked && !document.pointerLockElement) finish(true); };
+  // the browser takes Esc for itself while the cursor is locked, and unlocks it
+  const onkey = (e) => { if (e.key === "Escape") { e.stopPropagation(); finish(true); } };
+  window.addEventListener("keydown", onkey, true);
   window.addEventListener("pointermove", onmove);
   window.addEventListener("pointerup", onup);
   window.addEventListener("blur", onup);
@@ -131,14 +150,19 @@ function grab(down, { move, end, slack = 0 }) {
 
 /* The exact value, over what is being turned; null to put it away. */
 function bubble(node, item, value) {
-  const note = $("#bubble");
-  note.hidden = !node;
-  if (!node) return;
-  note.textContent = `${item.label} ${exactly(value)}`;
+  if (!node) { $("#bubble").hidden = true; return; }
   const { left, width, top, bottom } = node.getBoundingClientRect();
-  note.style.left = `${clamp(left + width / 2, 60, innerWidth - 60)}px`;
-  const above = top > 90;
-  note.style.top = `${above ? top - 6 : bottom + 6}px`;
+  bubbleAt(left + width / 2, top - 6, `${item.label} ${exactly(value)}`, bottom + 6);
+}
+
+/* `under`: where it goes if there is no room above. */
+function bubbleAt(x, y, text, under = y + 24) {
+  const note = $("#bubble");
+  note.hidden = false;
+  note.textContent = text;
+  note.style.left = `${clamp(x, 60, innerWidth - 60)}px`;
+  const above = y > 84;
+  note.style.top = `${above ? y : under}px`;
   note.classList.toggle("below", !above);
 }
 
@@ -156,6 +180,9 @@ function turnable(node, item, { get, set, slack = 0, click = () => {} }) {
   const scale = scaleOf(item);
   node.addEventListener("pointerdown", (down) => {
     if (node === document.activeElement && node.matches("input")) return; // typing
+    if (down.button || dragging) return;
+    const undo = store.snapshot();
+    store.at = automation.now;
     const before = get();
     let turned = scale.to(before);
     if (!slack) bubble(node, item, before);
@@ -169,9 +196,10 @@ function turnable(node, item, { get, set, slack = 0, click = () => {} }) {
       },
       end(moved, cancelled) {
         bubble(null);
-        if (cancelled) set(before);
+        if (cancelled) store.restore(undo);
         else if (moved) set(get());
-        else click();
+        store.at = null;
+        if (!cancelled && !moved) click();
       },
     });
   });
@@ -195,6 +223,7 @@ function turnByKeys(node, item, { get, set }) {
 function numberBox(item, { get, set }) {
   const box = el("input", { type: "text", className: "val", autocomplete: "off",
                             "aria-label": `${item.label}, exact` });
+  if (item.path) box.dataset.knob = item.path;
   box.addEventListener("change", () => {
     const typed = parseFloat(box.value.replace(",", "."));
     if (Number.isFinite(typed)) set(clamp(typed, item.min, item.max));
@@ -230,6 +259,7 @@ function knob(item, { get, set, reset }) {
                    svg("line", { x1: 24, y1: 12.5, x2: 24, y2: 18.5, class: "pointer" }));
   const node = el("div", { className: "knob", tabIndex: 0, role: "slider",
     "aria-label": item.label, "aria-valuemin": item.min, "aria-valuemax": item.max });
+  if (item.path) node.dataset.knob = item.path;
   node.append(svg("svg", { viewBox: "0 0 48 48", "aria-hidden": "true" },
     svg("path", { class: "groove", d: arc(0, 1, 20) }), lit, mark,
     svg("circle", { cx: 24, cy: 24, r: 16.5, class: "body" }), hand));
@@ -242,11 +272,19 @@ function knob(item, { get, set, reset }) {
     node,
     show(value, base) {
       if (typeof value !== "number") return;
+      // automated: it follows the lane, and marks where it would stand without
+      const lane = item.path && automation.active(item.path);
+      node.classList.toggle("follows", !!lane);
+      if (lane) {
+        node.style.setProperty("--lane", laneColor(lane));
+        base = automation.restOf(item.path);
+      }
       const t = scale.to(value);
       lit.setAttribute("d", Math.abs(t - rest) < 0.002 ? "" : arc(rest, t, 20));
       hand.setAttribute("transform", `rotate(${t * SWEEP - SWEEP / 2} 24 24)`);
       node.setAttribute("aria-valuenow", value);
-      node.title = `${item.label} ${exactly(value)}`;
+      node.title = `${item.label} ${exactly(value)}` + (lane ? `\nfollows “${laneName(lane)}”; without it, ${exactly(base)}`
+        : item.path && !item.still ? "\nright-click to automate" : "");
       const moved = typeof base === "number" && !same(value, base);
       mark.setAttribute("d", moved ? arc(scale.to(base) - 0.004, scale.to(base) + 0.004, 20) : "");
     },
@@ -291,6 +329,8 @@ function refreshControl(wrap) {
   const { path } = wrap.dataset;
   const { paths, show } = refreshers.get(wrap);
   wrap.classList.toggle("changed", paths.some((p) => store.changed(p)));
+  wrap.classList.toggle("automated", automation.lanes.some((l) =>
+    paths.some((p) => l.knob === p || l.knob.startsWith(`${p}.`))));
   show(store.get(path), store.base[path]);
 }
 

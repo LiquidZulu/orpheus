@@ -184,6 +184,7 @@ function draggable(canvas, { points, move, anywhere = false, select = () => {}, 
       .filter(({ far }) => far < reach).sort((a, b) => a.far - b.far)[0]?.p;
   };
   let held = null;
+  let undo = null;
   const follow = () => {
     held.moved = true;
     store.setAll(move(held, held.x, held.y), true);
@@ -193,6 +194,9 @@ function draggable(canvas, { points, move, anywhere = false, select = () => {}, 
     held = nearest(e, anywhere ? Infinity : 18);
     select(held);
     if (!held) return;
+    store.at = automation.now;
+    undo = store.snapshot();
+    dragging = true;
     canvas.setPointerCapture(e.pointerId);
     held.last = where(e);
     if (nearest(e)) return; // taken hold of where it is: no jump
@@ -209,12 +213,18 @@ function draggable(canvas, { points, move, anywhere = false, select = () => {}, 
     held.last = at;
     follow();
   });
-  const drop = () => {
-    if (held?.moved) store.setAll({}); // the same settings, now for good
+  const drop = (cancelled) => {
+    if (!held) return;
+    const { moved } = held;
     held = null;
+    dragging = false;
+    if (cancelled === true) store.restore(undo);
+    else if (moved) store.setAll({}); // the same settings, now for good
+    store.at = null;
   };
   canvas.addEventListener("pointerup", drop);
   canvas.addEventListener("pointercancel", drop);
+  document.addEventListener("keydown", (e) => { if (held && e.key === "Escape") drop(true); });
   canvas.addEventListener("dblclick", (e) => miss(nearest(e), ...where(e)));
   return { nearest };
 }
@@ -265,7 +275,8 @@ function bandFilter({ type, hz, db, q }) {
 }
 
 function equalizer(item) {
-  const { low, high, limits } = item;
+  const { low, high, band } = item;
+  const limits = Object.fromEntries(Object.entries(band).map(([k, v]) => [k, [v.min, v.max]]));
   const part = partOf(item.path);
   const spectrum = new Spectrum(part);
   let selected = null; // "low", "high" or a band's index
@@ -344,7 +355,15 @@ function equalizer(item) {
   };
   const remove = (i) => {
     selected = null;
-    store.set(item.path, bands().filter((_, k) => k !== i));
+    store.setAll({ [item.path]: store.rest(item.path).filter((_, k) => k !== i),
+                   automation: automation.withoutBand(item.path, i) });
+  };
+  // the right mouse button is about the point it is on
+  canvas.itemsAt = (e) => {
+    const id = nearest(e, 24)?.id;
+    if (id !== undefined) pick(id);
+    return id === "low" ? [low.path] : id === "high" ? [high.path]
+      : id === undefined ? null : ["hz", "db", "q"].map((k) => `${item.path}.${id}.${k}`);
   };
   let settle; // the wheel has no end of its own
   canvas.addEventListener("wheel", (e) => {
@@ -373,8 +392,8 @@ function equalizer(item) {
   const numbers = el("div", { className: "numbers" });
   let shown = null; // which band's boxes are up
   const showNumbers = () => {
-    if (selected !== null && typeof selected === "number" && !bands()[selected]) selected = null;
-    const kind = `${selected}/${bands()[selected]?.type}`;
+    if (typeof selected === "number" && !bands()[selected]) selected = null;
+    const kind = typeof selected === "number" ? `${selected}/${bands()[selected].type}` : "cuts";
     if (kind !== shown) {
       shown = kind;
       numbers.replaceChildren(...boxes());
@@ -384,26 +403,22 @@ function equalizer(item) {
   const boxes = () => {
     const plus = el("button", { textContent: "+ band", title: "or double-click in the picture" });
     plus.addEventListener("click", () => add(1000, 0));
-    if (selected === null) {
-      return [plus, el("span", { className: "hint", textContent:
-        "drag the points; double-click to add or remove one; scroll on one for its width" })];
-    }
+    const cuts = [low, high].map((cut) => knobBox({ ...cut, label: `${cut.label} Hz` }, setting(cut.path), setting(cut.path).reset));
     if (typeof selected !== "number") {
-      const cut = selected === "low" ? low : high;
-      return [plus, knobBox({ ...cut, label: `${cut.label} Hz`, curve: 3 }, setting(cut.path))];
+      return [plus, ...cuts, el("span", { className: "hint", textContent:
+        "drag the points; double-click to add or remove one; scroll on one for its width" })];
     }
     const i = selected;
     const type = el("select", { "aria-label": "Shape" }, ...["peak", "low_shelf", "high_shelf"].map((t) =>
       el("option", { value: t, textContent: t.replace("_", " "), selected: bands()[i].type === t })));
     type.addEventListener("change", () => change(i, { type: type.value }));
-    const turn = (key, label, curve, rest) => knobBox(
-      { label, min: limits[key][0], max: limits[key][1], curve },
+    const turn = (key, rest) => knobBox({ ...band[key], path: `${item.path}.${i}.${key}` },
       { get: () => bands()[i]?.[key] ?? rest, set: (v, live) => change(i, { [key]: v }, live) },
       () => change(i, { [key]: rest }));
     const gone = el("button", { textContent: "remove" });
     gone.addEventListener("click", () => remove(i));
-    return [plus, el("b", { textContent: `band ${i + 1}` }), type,
-            turn("hz", "Hz", 3, 1000), turn("db", "dB", 1, 0), turn("q", "narrow Q", 3, 1), gone];
+    return [plus, ...cuts, el("b", { textContent: `band ${i + 1}` }), type,
+            turn("hz", 1000), turn("db", 0), turn("q", 1), gone];
   };
   return shapeControl(item, [item.path, low.path, high.path], canvas, numbers, showNumbers);
 }
@@ -593,35 +608,48 @@ function arrangement(item) {
   const [top, bottom] = [16, 20];
   const canvas = picture("arrangement", "Arrangement: drag a part's line to where it should come in",
     (g, w, h) => {
-      const base = store.get(energy.path);
       const song = desk.duration || 1;
+      // the song's energy from here on; automation may move it, and the lines
+      const slices = (s, draw) => {
+        const [from, to] = [s.start / song * w, (s.start + s.length) / song * w - 1];
+        const wide = automation.lanes.length ? 3 : to - from;
+        for (let x = from; x < to; x += wide) {
+          const at = x / w * song;
+          draw(x, Math.min(wide, to - x), Math.min(1, automation.during(energy.path, at) * s.mult), at);
+        }
+      };
       g.font = "10px ui-monospace, monospace";
       for (const s of desk.sections) {
         const [x, wide] = [s.start / song * w, s.length / song * w];
-        const y = yOf(Math.min(1, base * s.mult));
-        g.fillStyle = "#e8a33d2e";
-        g.fillRect(x, y, wide - 1, h - bottom - y);
-        g.fillStyle = "#e8a33d";
-        g.fillRect(x, y, wide - 1, 2);
+        slices(s, (left, width, level) => {
+          const y = yOf(level);
+          g.fillStyle = "#e8a33d2e";
+          g.fillRect(left, y, width, h - bottom - y);
+          g.fillStyle = "#e8a33d";
+          g.fillRect(left, y, width, 2);
+        });
         g.fillStyle = "#8a94a6";
         g.textBaseline = "alphabetic";
         if (g.measureText(s.name).width + 4 < wide) g.fillText(s.name, x + 3, h - 6);
       }
       entries.forEach((entry, i) => {
-        const y = yOf(store.get(entry.path));
         const strong = !focus || focus === names[i];
         const on = store.get(`parts.${names[i]}.enabled`);
+        const [bright, dim] = [0.95, 0.18].map((a) => color(names[i], 60, a * (strong ? 1 : 0.3)));
         for (const s of desk.sections) {
-          const plays = on && Math.min(1, base * s.mult) >= store.get(entry.path);
-          g.fillStyle = color(names[i], 60, (plays ? 0.95 : 0.18) * (strong ? 1 : 0.3));
-          g.fillRect(s.start / song * w, y - 1, s.length / song * w - 1, plays ? 2.5 : 1);
+          slices(s, (left, width, level, at) => {
+            const from = automation.during(entry.path, at);
+            const plays = on && level >= from;
+            g.fillStyle = plays ? bright : dim;
+            g.fillRect(left, yOf(from) - 1, width, plays ? 2.5 : 1);
+          });
         }
       });
       for (const p of points()) {
         dot(g, p.x, p.y, { fill: p.fill });
         g.fillStyle = "#dde3ec";
         g.textBaseline = "middle";
-        g.fillText(p.name, p.x + 10, p.y - 8);
+        g.fillText(p.name === "energy" ? p.name : partName(p.name), p.x + 10, p.y - 8);
       }
     });
   const yOf = (level) => top + (1 - level) * (canvas.clientHeight - top - bottom);
@@ -664,10 +692,11 @@ function tempo(item) {
     g.textBaseline = "alphabetic";
     for (let bpm = 40; bpm <= 200; bpm += 20) g.fillText(bpm, xOf(bpm), h - 4);
     if (desk.bpm) { // what it came to, beating
-      const beat = player.sounding ? (player.position * desk.bpm / 60) % 1 : 1;
+      const beat = player.sounding ? desk.beatAt(player.position) % 1 : 1;
+      const bpm = desk.bpmAt(player.position);
       g.fillStyle = "#e8a33d";
-      g.fillRect(xOf(desk.bpm) - 1, y - 14 - 5 * (1 - beat), 2, 28 + 10 * (1 - beat));
-      g.fillText(Math.round(desk.bpm), clamp(xOf(desk.bpm), 14, w - 14), 10);
+      g.fillRect(xOf(bpm) - 1, y - 14 - 5 * (1 - beat), 2, 28 + 10 * (1 - beat));
+      g.fillText(Math.round(bpm), clamp(xOf(bpm), 14, w - 14), 10);
     }
     g.textAlign = "left";
     dot(g, a.x, a.y, { fill: "#5fb3a1" });
@@ -943,6 +972,7 @@ function numbered(item, settings, canvas) {
   return shapeControl(item, settings.map((k) => k.path), canvas,
     el("div", { className: "numbers" }, ...knobs.map(({ box }) => box)),
     () => knobs.forEach(({ path, box }) => {
+      if (item.entries && !item.focus) box.lastChild.textContent = partName(partOf(path));
       box.classList.toggle("changed", store.changed(path));
       box.show(store.base[path]);
     }));
