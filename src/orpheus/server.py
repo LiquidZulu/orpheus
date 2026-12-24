@@ -11,6 +11,7 @@ Zero dependencies: stdlib http.server with a JSON API.
   GET  /api/block      ?take=&i=: a finished block, raw f32 stereo
   GET  /api/track      ?take=&part=&i=: a piece of one part's track, likewise
   GET  /api/wav        ?take=: the finished song
+  GET  /<video>/<cue>  the page, on that song
 
 Only the take last rendered or played is worked on.
 """
@@ -81,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"/api/events": self._events, "/api/block": self._block,
                     "/api/notes": lambda t: _json_response(self, t.notes()),
                     "/api/track": self._track, "/api/wav": self._wav}[path](take)
+        if re.fullmatch(r"/[^/.]+/?|/(?!api/)[^/]+/[^/]+/?", path):
+            return self._static("index.html", "text/html")  # /video/cue: the page knows
         self.send_error(404)
 
     def _static(self, name: str, ctype: str):

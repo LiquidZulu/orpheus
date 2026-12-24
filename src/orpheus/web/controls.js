@@ -60,7 +60,8 @@ const store = {
   restore(overrides) {
     const paths = new Set([...Object.keys(overrides), ...Object.keys(this.overrides)]);
     this.overrides = overrides;
-    this.onchange([...paths]);
+    // a sound comes back with its knobs, which picking one would clear
+    this.onchange([...paths].filter((p) => !p.endsWith(".aux_patch")));
     refreshControls();
   },
   reset(paths) { this.setAll(Object.fromEntries(paths.map((p) => [p, this.base[p]]))); },

@@ -49,6 +49,7 @@ const desk = {
   loop: null,        // { start, end, bars } in seconds
   lanes: new Map(),  // part -> its elements
   onsolo: () => {},
+  onselect: () => {},        // (panel), or null
   onseek: () => {},          // (seconds)
   onloop: () => {},          // ({ start, end } in seconds)
 
@@ -64,8 +65,13 @@ const desk = {
 
   /* The lanes and the editor, after any change. */
   refresh() {
+    const { selected } = this;
     for (const track of this.tracks) this.refreshLane(track);
     this.arrange();
+    if (this.selected !== selected) { // its lane is gone
+      for (const track of this.tracks) this.refreshLane(track);
+      this.onselect(this.selected);
+    }
     this.showEditor();
   },
 
@@ -183,7 +189,7 @@ const desk = {
       head.remove();
       lane.remove();
       this.curves.delete(knob);
-      if (this.selected === `automation:${knob}`) this.selected = null;
+      if (this.selected === `automation:${knob}`) this.selected = this.panelFor(this.selected);
     }
     const order = [];
     const add = ({ head, lane }) => order.push(head, lane);
@@ -364,6 +370,15 @@ const desk = {
     if (this.selected === name) return;
     this.selected = name;
     this.refresh();
+    this.onselect(name);
+  },
+
+  /* That panel if there is one; for an automation that is gone, its part's. */
+  panelFor(name) {
+    const knob = name?.match(/^automation:(.+)/)?.[1];
+    if (knob && automation.lane(knob)) return name;
+    const part = knob ? partOf(knob) : name;
+    return this.tracks.some((t) => t.name === part) ? part : null;
   },
 
   showEditor() {

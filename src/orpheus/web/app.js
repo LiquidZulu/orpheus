@@ -34,7 +34,9 @@ function nestedOverrides() {
     const parts = path.split(".");
     let node = out;
     for (const part of parts.slice(0, -1)) node = node[part] ??= {};
-    node[parts.at(-1)] = value;
+    // looks are merged into the doc's, so what is to go must be said
+    const gone = path.endsWith(".look") ? Object.keys(store.base[path] || {}).map((k) => [k, ""]) : [];
+    node[parts.at(-1)] = gone.length ? { ...Object.fromEntries(gone), ...value } : value;
   }
   return out;
 }
@@ -55,18 +57,55 @@ async function api(path, body) {
   return data;
 }
 
+/* ------------------------------------------------------------- address
+ * /video/cue#panel, so that a refresh, a bookmark or the back button returns
+ * to what was being worked on. */
+const songOf = (video, cue) => `${video}/${cue}`;
+
+function showAddress() {
+  const path = `/${encodeURIComponent(state.video)}/${encodeURIComponent(state.cue)}`;
+  const url = path + (desk.selected ? `#${encodeURIComponent(desk.selected)}` : "");
+  if (path === location.pathname) history.replaceState(null, "", url);
+  else history[location.pathname === "/" ? "replaceState" : "pushState"](null, "", url);
+}
+
+/* What the address asks for: { video, cue, panel }; the first song if it is not there. */
+function readAddress() {
+  const read = (text) => { try { return decodeURIComponent(text); } catch { return ""; } };
+  const [, video, cue] = location.pathname.split("/").map(read);
+  const known = Object.hasOwn(catalog.videos, video) ? video : Object.keys(catalog.videos)[0];
+  const cues = cuesOf(known);
+  return { video: known, cue: known === video && cues.includes(cue) ? cue : cues[0],
+           panel: read(location.hash.slice(1)) || null };
+}
+
+/* Go where the address says. */
+async function visit(options) {
+  const { video, cue, panel } = readAddress();
+  $("#video-select").value = video;
+  fillSelect($("#cue-select"), cuesOf(video), cue);
+  if (!cue) return;
+  if (video !== state.video || cue !== state.cue) await selectCue(video, cue, options);
+  desk.select(desk.panelFor(panel));
+}
+
 /* --------------------------------------------------------- cue handling */
-async function selectCue(video, cue, { autorender = true } = {}) {
+/* `saved`: what `store.base` was, when this is to look at the doc again. */
+async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
+  const again = state.video === video && state.cue === cue;
   Object.assign(state, { video, cue });
-  store.overrides = {};
+  showAddress();
   desk.solo = new Set();
   const data = await api(`/api/resolve?video=${encodeURIComponent(video)}&cue=${encodeURIComponent(cue)}`);
   if (state.video !== video || state.cue !== cue) return; // picked another meanwhile
   state.docSpec = data.spec;
   store.base = { automation: data.spec.automation };
   automation.point = null;
-  automation.written = {};
-  automation.errors = {};
+  if (!again) {
+    automation.written = {};
+    automation.errors = {};
+  }
+  store.overrides = saved ? {} : edits.open(songOf(video, cue));
   for (const { items } of catalog.controls) {
     for (const { path } of items.flatMap(settingsIn)) {
       store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
@@ -77,6 +116,11 @@ async function selectCue(video, cue, { autorender = true } = {}) {
     `${video} / ${cue} — ${c.genre}, ${c.duration}s` + (c.notes ? ` — ${c.notes}` : "");
   showWarnings(data.warnings);
   desk.show(data.tracks, state.docSpec);
+  if (saved) edits.rebase(saved, store.base);
+  // the doc may have come to agree with a change since
+  for (const [path, value] of Object.entries(store.overrides)) {
+    if (same(value, store.base[path])) delete store.overrides[path];
+  }
   showUnsaved();
   if (autorender && $("#auto-render").checked) render();
 }
@@ -102,6 +146,7 @@ store.onchange = (paths = [], live = false, quiet = false) => {
       if (p.startsWith(`${part}.synth.`)) delete store.overrides[p];
     }
   }
+  if (!live) edits.commit(paths, quiet);
   desk.refresh();
   showUnsaved();
   if (quiet) return desk.drawLanes(); // it looks different and sounds the same
@@ -247,6 +292,7 @@ async function recall(h) {
   store.overrides = Object.fromEntries(Object.entries(values).filter(([path, v]) =>
     (path in h.overrides || path in store.base) && !same(v, store.base[path])));
   desk.solo = new Set(h.solo);
+  edits.commit();
   showUnsaved();
   showTake(h.take, h.song);
   showHistory(h);
@@ -402,7 +448,7 @@ async function save() {
       video: state.video, cue: state.cue, overrides: nestedOverrides(),
     });
     const { solo } = desk;
-    await selectCue(state.video, state.cue, { autorender: false });
+    await selectCue(state.video, state.cue, { autorender: false, saved: { ...store.base } });
     desk.solo = solo;
     desk.refresh();
     setStatus("saved to " + res.path.split("/").pop());
@@ -436,6 +482,10 @@ async function boot() {
     selectCue(vSel.value, cSel.value).catch(fail);
   });
   cSel.addEventListener("change", () => selectCue(vSel.value, cSel.value).catch(fail));
+  window.addEventListener("popstate", () => visit().catch(fail));
+  desk.onselect = showAddress;
+  $("#undo-btn").addEventListener("click", () => edits.undo());
+  $("#redo-btn").addEventListener("click", () => edits.redo());
   $("#render-btn").addEventListener("click", () => render());
   $("#save-btn").addEventListener("click", save);
   $("#reset-btn").addEventListener("click", () => {
@@ -464,9 +514,9 @@ async function boot() {
     setStatus("no video docs found — create one with: orpheus new video my-video", "err");
     return;
   }
-  fillSelect(cSel, cuesOf(videos[0]));
-  if (cSel.value) await selectCue(videos[0], cSel.value, { autorender: false }).catch(fail);
-  setStatus("ready — hit Render");
+  // ready to go on, but quiet: browsers want a click or key before any sound
+  player.wantsPlay = false;
+  await visit().catch(fail);
 }
 
 boot();

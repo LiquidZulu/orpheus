@@ -13,6 +13,8 @@
   <select id="cue-select" title="cue" aria-label="Cue"></select>
   <button id="render-btn" class="primary">Render</button>
   <label class="auto"><input type="checkbox" id="auto-render" checked> auto</label>
+  <button id="undo-btn" title="undo (Ctrl+Z)" aria-label="Undo" disabled>↶</button>
+  <button id="redo-btn" title="redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>↷</button>
   <button id="reset-btn" title="discard unsaved changes">Reset</button>
   <button id="save-btn" title="write your changes into the video doc">Save to doc</button>
   <span id="status" role="status"></span>
@@ -75,6 +77,7 @@
 <script src="/looks.js"></script>
 <script src="/automation.js"></script>
 <script src="/desk.js"></script>
+<script src="/edits.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
