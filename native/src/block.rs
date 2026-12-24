@@ -12,7 +12,8 @@
 use std::f64::consts::PI;
 use std::path::PathBuf;
 
-use crate::fx::{self, Band, Biquad, Frame, Reverb};
+use crate::curve::{steps, Curve, STEP};
+use crate::fx::{self, Biquad, Frame, Reverb, Shape};
 use crate::raw::Section;
 use crate::{par, raw, wav, Result, SR};
 
@@ -40,7 +41,9 @@ pub struct Track {
     pub lead: usize,
     /// Brings the stem to its reference loudness.
     pub trim: f64,
-    pub reverb: f64,
+    pub reverb: Curve,
+    /// The amounts a moving reverb blends between.
+    pub rooms: Vec<f64>,
     pub strip: Strip,
     /// Overlapping, in order.
     pub sections: Vec<Section>,
@@ -48,7 +51,7 @@ pub struct Track {
 
 /// A track in the mix.
 pub struct Channel {
-    pub gain: f64,
+    pub gain: Curve,
     pub pumped: bool,
     /// End to end, in order.
     pub pieces: Vec<Section>,
@@ -56,27 +59,35 @@ pub struct Channel {
 
 /// A stem's own tone controls. The defaults change nothing.
 pub struct Strip {
-    pub low_cut_hz: f64,
-    pub high_cut_hz: f64,
+    pub low_cut_hz: Curve,
+    pub high_cut_hz: Curve,
     /// 0..1, and the level it works around: the stem's usual RMS.
-    pub drive: f64,
+    pub drive: Curve,
     pub level: f64,
     /// -1 (left) .. 1 (right).
-    pub pan: f64,
+    pub pan: Curve,
     /// 0 is mono, 1 as recorded, 2 twice as wide.
-    pub width: f64,
+    pub width: Curve,
     pub eq: Vec<Band>,
+}
+
+/// One band of an equalizer.
+pub struct Band {
+    pub shape: Shape,
+    pub hz: Curve,
+    pub db: Curve,
+    pub q: Curve,
 }
 
 impl Default for Strip {
     fn default() -> Strip {
         Strip {
-            low_cut_hz: 0.0,
-            high_cut_hz: 20000.0,
-            drive: 0.0,
+            low_cut_hz: Curve::Still(0.0),
+            high_cut_hz: Curve::Still(20000.0),
+            drive: Curve::Still(0.0),
             level: 0.0,
-            pan: 0.0,
-            width: 1.0,
+            pan: Curve::Still(0.0),
+            width: Curve::Still(1.0),
             eq: Vec::new(),
         }
     }
@@ -94,16 +105,23 @@ pub struct Block {
     pub lead: usize,
     pub channels: Vec<Channel>,
     /// A loop, and its gain.
-    pub texture: Option<(PathBuf, f64)>,
+    pub texture: Option<(PathBuf, Curve)>,
     pub bpm: f64,
-    pub pump: f64,
-    pub saturation: f64,
-    pub wow_flutter: f64,
+    /// How many beats have gone by at each frame, when the tempo moves.
+    pub beats: Option<Curve>,
+    pub pump: Curve,
+    pub saturation: Curve,
+    pub wow_flutter: Curve,
     pub eq: Vec<Band>,
-    pub highpass_hz: f64,
-    pub lowpass_hz: f64,
-    pub reverb: f64,
-    pub compress: f64,
+    pub highpass_hz: Curve,
+    pub lowpass_hz: Curve,
+    pub reverb: Curve,
+    /// As in `Track`.
+    pub rooms: Vec<f64>,
+    pub compress: Curve,
+    /// On the finished block, and not part of its energy: the loudness gain
+    /// that is worked out from that must not undo it.
+    pub volume: Curve,
 }
 
 /// Writes the block, followed by the sum of its squared samples.
@@ -112,26 +130,35 @@ pub fn run(b: &Block) -> Result<()> {
     let from = settle.saturating_sub(MARGIN);
     let len = b.start + b.frames + MARGIN - from;
 
-    let env = (b.pump > 0.01).then(|| pump_envelope(from, len, b.bpm, b.pump));
+    let env = match b.pump.still() {
+        Some(depth) if depth <= 0.01 => None,
+        _ => Some(pump_envelope(from, len, b)),
+    };
     let mut x = vec![[0f32; 2]; len];
     for channel in &b.channels {
-        let gain = channel.gain as f32;
+        let mut gains = channel.gain.follow(from).map(|g| g as f32);
         let env = env.as_ref().filter(|_| channel.pumped);
         for (i, (o, s)) in x.iter_mut().zip(join(&channel.pieces, from, len, 0)?).enumerate() {
+            let gain = gains.next().unwrap();
             let g = env.map_or(gain, |e| gain * e[i]);
             o[0] += s[0] * g;
             o[1] += s[1] * g;
         }
     }
     if let Some((path, gain)) = &b.texture {
-        add_loop(&mut x, path, *gain as f32, from)?;
+        add_loop(&mut x, path, gain, from)?;
     }
 
-    saturate(&mut x, b.saturation);
-    let x = wow_flutter(&x, from, settle..b.start + b.frames, b.wow_flutter);
-    let mut out = master(&x, b).split_off(b.start - settle);
+    saturate(&mut x, &b.saturation, from);
+    let x = wow_flutter(&x, from, settle..b.start + b.frames, &b.wow_flutter);
+    let mut out = master(&x, b, settle).split_off(b.start - settle);
     fades(&mut out, b);
     let energy = out.iter().flatten().map(|s| (*s as f64).powi(2)).sum();
+    if b.volume.moves() {
+        for (f, g) in out.iter_mut().zip(b.volume.follow(b.start)) {
+            *f = f.map(|s| s * g as f32);
+        }
+    }
     raw::write(&b.out, &out, Some(energy))
 }
 
@@ -141,19 +168,13 @@ pub fn track(t: &Track) -> Result<()> {
     let gain = (t.trim * UNITY) as f32;
     let joined = join(&t.sections, from, t.start + t.frames - from, SECTION_FADE)?;
     let mut data: Vec<Frame> = joined.iter().map(|f| f.map(|s| (s * gain) as i32)).collect();
-    t.strip.apply(&mut data);
-    if t.reverb > 0.01 {
-        let amount = t.reverb.clamp(0.0, 1.0);
-        fx::reverb(
-            &mut data,
-            &Reverb {
-                reverberance: (amount * 70.0).round_ties_even(),
-                damping: 50.0,
-                room: (40.0 + amount * 50.0).round_ties_even(),
-                pre_delay_ms: 12.0,
-            },
-        );
-    }
+    t.strip.apply(&mut data, from);
+    reverb(&mut data, &t.reverb, &t.rooms, from, 0.01, |amount| Reverb {
+        reverberance: (amount * 70.0).round_ties_even(),
+        damping: 50.0,
+        room: (40.0 + amount * 50.0).round_ties_even(),
+        pre_delay_ms: 12.0,
+    });
     raw::write(&t.out, &to_float(&data[t.start - from..]), None)
 }
 
@@ -161,32 +182,121 @@ fn to_float(data: &[Frame]) -> Vec<[f32; 2]> {
     data.iter().map(|f| f.map(|s| (s as f64 / UNITY) as f32)).collect()
 }
 
+/// The reverb an `amount` of 0..1 stands for, made by `room`; none up to `least`.
+fn reverb(
+    data: &mut [Frame],
+    amount: &Curve,
+    rooms: &[f64],
+    from: usize,
+    least: f64,
+    room: impl Fn(f64) -> Reverb,
+) {
+    if let Some(amount) = amount.still() {
+        if amount > least {
+            fx::reverb(data, &room(amount.clamp(0.0, 1.0)));
+        }
+        return;
+    }
+    // each room is heard most at its own amount, and not at all at the next one's
+    let blend: Vec<(Reverb, Vec<f32>)> = rooms
+        .iter()
+        .enumerate()
+        .filter(|(_, own)| **own > least)
+        .map(|(i, &own)| {
+            let below = i.checked_sub(1).map(|k| rooms[k]);
+            let above = rooms.get(i + 1).copied();
+            let heard = amount.follow(from).take(data.len()).map(|a| {
+                let other = if a < own { below } else { above };
+                other.map_or(1.0, |o| (1.0 - (a - own) / (o - own)).max(0.0)) as f32
+            });
+            (room(own), heard.collect())
+        })
+        .collect();
+    fx::moving_reverb(data, &blend);
+}
+
+impl Band {
+    fn apply(&self, data: &mut [Frame], from: usize) {
+        let design = |at| Biquad::band(self.shape, self.hz.at(at), self.db.at(at), self.q.at(at));
+        if self.hz.moves() || self.db.moves() || self.q.moves() {
+            fx::moving_filter(data, from, design);
+        } else {
+            fx::filter(data, design(from), None);
+        }
+    }
+}
+
+/// Unmoving cuts at the end of their range are off; moving ones always on,
+/// where the ends are out of hearing anyway.
+fn cut(data: &mut [Frame], from: usize, hz: &Curve, off: impl Fn(f64) -> bool, design: fn(f64) -> Biquad) {
+    match hz.still() {
+        Some(hz) if off(hz) => {}
+        Some(hz) => fx::filter(data, design(hz), None),
+        None => fx::moving_filter(data, from, |at| design(hz.at(at).clamp(0.1, 21000.0))),
+    }
+}
+
 impl Strip {
-    fn apply(&self, data: &mut [Frame]) {
-        if self.drive > 0.0 && self.level > 0.0 {
-            let shape = Drive::new(self.drive, self.level * UNITY);
-            for s in data.iter_mut().flatten() {
-                *s = shape.at(*s);
+    fn apply(&self, data: &mut [Frame], from: usize) {
+        match self.drive.still() {
+            _ if self.level <= 0.0 => {}
+            Some(amount) if amount <= 0.0 => {}
+            Some(amount) => {
+                let shape = Drive::new(amount, self.level * UNITY);
+                for s in data.iter_mut().flatten() {
+                    *s = shape.at(*s);
+                }
             }
+            None => self.moving_drive(data, from),
         }
-        let low_cut = (self.low_cut_hz >= 10.0).then(|| Biquad::highpass(self.low_cut_hz));
-        let high_cut = (self.high_cut_hz < 19999.0).then(|| Biquad::lowpass(self.high_cut_hz));
-        let bands = self.eq.iter().map(Biquad::band);
-        for filter in low_cut.into_iter().chain(bands).chain(high_cut) {
-            fx::filter(data, filter, None);
+        cut(data, from, &self.low_cut_hz, |hz| hz < 10.0, Biquad::highpass);
+        for band in &self.eq {
+            band.apply(data, from);
         }
-        if self.pan != 0.0 || self.width != 1.0 {
-            let pan = self.pan.clamp(-1.0, 1.0);
+        cut(data, from, &self.high_cut_hz, |hz| hz >= 19999.0, Biquad::lowpass);
+        if self.pan.still() != Some(0.0) || self.width.still() != Some(1.0) {
             // constant power, and unity in the middle
-            let angle = (pan + 1.0) * PI / 4.0;
-            let (left, right) = (angle.cos() * 2f64.sqrt(), angle.sin() * 2f64.sqrt());
-            for f in data {
+            let sides = |pan: f64| {
+                let angle = (pan.clamp(-1.0, 1.0) + 1.0) * PI / 4.0;
+                (angle.cos() * 2f64.sqrt(), angle.sin() * 2f64.sqrt())
+            };
+            let still = self.pan.still().map(sides);
+            let places = self.pan.follow(from).zip(self.width.follow(from));
+            for (f, (pan, width)) in data.iter_mut().zip(places) {
+                let (left, right) = still.unwrap_or_else(|| sides(pan));
                 let mid = (f[0] as f64 + f[1] as f64) / 2.0;
-                let side = (f[0] as f64 - f[1] as f64) / 2.0 * self.width;
+                let side = (f[0] as f64 - f[1] as f64) / 2.0 * width;
                 *f = [((mid + side) * left) as i32, ((mid - side) * right) as i32];
             }
         }
     }
+
+    /// Gliding from step to step, and in from nothing: the least drive is
+    /// already a little.
+    fn moving_drive(&self, data: &mut [Frame], from: usize) {
+        let shape = |at| Drive::new(self.drive.at(at).max(0.0), self.level * UNITY);
+        let mut amounts = self.drive.follow(from);
+        let mut next = shape(from - from % STEP);
+        for (at, n, frame) in steps(from, data.len()) {
+            let a = std::mem::replace(&mut next, shape(frame + STEP));
+            let b = &next;
+            for (k, f) in data[at..at + n].iter_mut().enumerate() {
+                let along = (from + at + k - frame) as f64 / STEP as f64;
+                let now = Drive {
+                    push: a.push + (b.push - a.push) * along,
+                    scale: a.scale + (b.scale - a.scale) * along,
+                };
+                let wet = faded_in(amounts.next().unwrap());
+                *f = f.map(|s| (s as f64 + (now.at(s) as f64 - s as f64) * wet) as i32);
+            }
+        }
+    }
+}
+
+/// How much is heard of an effect that is already something at its least: all
+/// of it from 2% up.
+fn faded_in(amount: f64) -> f64 {
+    (amount / 0.02).clamp(0.0, 1.0)
 }
 
 /// Saturation that keeps the stem about as loud as it was, so that `drive`
@@ -246,24 +356,35 @@ fn join(sections: &[Section], from: usize, len: usize, overlap: usize) -> Result
 }
 
 /// Sidechain-style duck on every beat; `depth` 0..1.
-fn pump_envelope(from: usize, len: usize, bpm: f64, depth: f64) -> Vec<f32> {
-    let beat = 60.0 / bpm;
-    let depth = (0.75 * depth) as f32;
-    (from..from + len)
-        .map(|i| {
-            let since_beat = (i as f64 / SR as f64 / beat).fract() * beat;
-            1.0 - depth * (-since_beat as f32 / PUMP_RELEASE_S).exp()
-        })
+fn pump_envelope(from: usize, len: usize, b: &Block) -> Vec<f32> {
+    let beat = 60.0 / b.bpm;
+    let mut depths = b.pump.follow(from).map(|depth| (0.75 * depth) as f32);
+    let mut duck = |since_beat: f64| {
+        1.0 - depths.next().unwrap() * (-since_beat as f32 / PUMP_RELEASE_S).exp()
+    };
+    let Some(beats) = &b.beats else {
+        return (from..from + len)
+            .map(|i| duck((i as f64 / SR as f64 / beat).fract() * beat))
+            .collect();
+    };
+    let next = beats.follow(from + 1);
+    beats
+        .follow(from)
+        .zip(next)
+        .take(len)
+        .map(|(now, next)| duck(now.fract() / (next - now).max(1e-9) / SR as f64))
         .collect()
 }
 
-fn add_loop(x: &mut [[f32; 2]], path: &PathBuf, gain: f32, from: usize) -> Result<()> {
+fn add_loop(x: &mut [[f32; 2]], path: &PathBuf, gain: &Curve, from: usize) -> Result<()> {
     let file = raw::Raw::open(path)?;
+    let mut gains = gain.follow(from).map(|g| g as f32);
     let mut done = 0;
     while done < x.len() {
         let at = (from + done) % file.frames;
         let n = (x.len() - done).min(file.frames - at);
         for (o, t) in x[done..].iter_mut().zip(file.read(at, n)?) {
+            let gain = gains.next().unwrap();
             o[0] += t[0] * gain;
             o[1] += t[1] * gain;
         }
@@ -272,11 +393,23 @@ fn add_loop(x: &mut [[f32; 2]], path: &PathBuf, gain: f32, from: usize) -> Resul
     Ok(())
 }
 
-fn saturate(x: &mut [[f32; 2]], amount: f64) {
-    if amount > 0.0 {
+fn saturate(x: &mut [[f32; 2]], amount: &Curve, from: usize) {
+    let shape = |amount: f64| {
         let drive = 1.0 + 4.0 * amount;
-        let (drive, norm) = (drive as f32, drive.tanh() as f32);
-        x.iter_mut().flatten().for_each(|s| *s = (*s * drive).tanh() / norm);
+        (drive as f32, drive.tanh() as f32)
+    };
+    match amount.still() {
+        Some(amount) if amount <= 0.0 => {}
+        Some(amount) => {
+            let (drive, norm) = shape(amount);
+            x.iter_mut().flatten().for_each(|s| *s = (*s * drive).tanh() / norm);
+        }
+        None => {
+            for (f, amount) in x.iter_mut().zip(amount.follow(from)) {
+                let ((drive, norm), wet) = (shape(amount), faded_in(amount) as f32);
+                *f = f.map(|s| s + ((s * drive).tanh() / norm - s) * wet);
+            }
+        }
     }
 }
 
@@ -286,14 +419,16 @@ fn wow_flutter(
     x: &[[f32; 2]],
     from: usize,
     range: std::ops::Range<usize>,
-    amount: f64,
+    amount: &Curve,
 ) -> Vec<[f32; 2]> {
-    if amount <= 0.0 {
+    if amount.still().is_some_and(|amount| amount <= 0.0) {
         return x[range.start - from..range.end - from].to_vec();
     }
     let sr = SR as f64;
+    let amounts = amount.follow(range.start);
     range
-        .map(|i| {
+        .zip(amounts)
+        .map(|(i, amount)| {
             let t = i as f64;
             let drift = 0.0018 * (2.0 * PI * 0.45 * t / sr).sin()
                 + 0.0005 * (2.0 * PI * 5.3 * t / sr).sin();
@@ -307,26 +442,29 @@ fn wow_flutter(
 }
 
 /// Highpass, equalizer, lowpass, glue reverb and compression.
-fn master(x: &[[f32; 2]], b: &Block) -> Vec<[f32; 2]> {
+fn master(x: &[[f32; 2]], b: &Block, from: usize) -> Vec<[f32; 2]> {
     let mut data: Vec<Frame> = x.iter().map(|f| f.map(|s| (s as f64 * UNITY) as i32)).collect();
-    let lowpass = (b.lowpass_hz < 19000.0).then(|| Biquad::lowpass(b.lowpass_hz));
     for band in &b.eq {
-        fx::filter(&mut data, Biquad::band(band), None);
+        band.apply(&mut data, from);
     }
-    fx::filter(&mut data, Biquad::highpass(b.highpass_hz), lowpass);
-    if b.reverb > 0.001 {
-        fx::reverb(
-            &mut data,
-            &Reverb {
-                reverberance: (b.reverb * 45.0).round_ties_even(),
-                damping: 50.0,
-                room: 60.0,
-                pre_delay_ms: 8.0,
-            },
-        );
+    if let (Some(low), Some(high)) = (b.highpass_hz.still(), b.lowpass_hz.still()) {
+        // both in one pass
+        let lowpass = (high < 19000.0).then(|| Biquad::lowpass(high));
+        fx::filter(&mut data, Biquad::highpass(low), lowpass);
+    } else {
+        cut(&mut data, from, &b.highpass_hz, |_| false, Biquad::highpass);
+        cut(&mut data, from, &b.lowpass_hz, |hz| hz >= 19000.0, Biquad::lowpass);
     }
-    if b.compress > 0.001 {
-        fx::compand(&mut data, 8.0 * b.compress, UNITY);
+    reverb(&mut data, &b.reverb, &b.rooms, from, 0.001, |amount| Reverb {
+        reverberance: (amount * 45.0).round_ties_even(),
+        damping: 50.0,
+        room: 60.0,
+        pre_delay_ms: 8.0,
+    });
+    match b.compress.still() {
+        Some(amount) if amount <= 0.001 => {}
+        Some(amount) => fx::compand(&mut data, 8.0 * amount, UNITY),
+        None => fx::moving_compand(&mut data, UNITY, from, |at| 8.0 * b.compress.at(at)),
     }
     to_float(&data)
 }

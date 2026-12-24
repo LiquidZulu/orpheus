@@ -9,6 +9,7 @@
 
 use std::f64::consts::{LN_10, PI};
 
+use crate::curve::steps;
 use crate::SR;
 
 pub type Frame = [i32; 2];
@@ -81,6 +82,25 @@ pub fn reverb(data: &mut [Frame], p: &Reverb) {
         for (s, w) in x.iter_mut().zip([l, r]) {
             let dry = *s as f32 / FULL_SCALE as f32;
             *s = round((dry + 0.5 * w) as f64 * FULL_SCALE);
+        }
+    }
+}
+
+/// A reverb that changes as it goes. How large a room is cannot change while
+/// it rings, so there are several, each a (reverb, how much of it is heard at
+/// each frame), all listening all the time.
+pub fn moving_reverb(data: &mut [Frame], rooms: &[(Reverb, Vec<f32>)]) {
+    let mut sum = vec![[0f32; 2]; data.len()];
+    for (room, heard) in rooms.iter().filter(|(_, heard)| heard.iter().any(|&w| w > 0.0)) {
+        let (left, right) = (wet(data, room, 0), wet(data, room, 1));
+        for (((s, l), r), w) in sum.iter_mut().zip(left).zip(right).zip(heard) {
+            s[0] += l * w;
+            s[1] += r * w;
+        }
+    }
+    for (x, w) in data.iter_mut().zip(sum) {
+        for (s, w) in x.iter_mut().zip(w) {
+            *s = round((*s as f32 / FULL_SCALE as f32 + 0.5 * w) as f64 * FULL_SCALE);
         }
     }
 }
@@ -229,13 +249,13 @@ impl Biquad {
     }
 
     /// One band of an equalizer (the Audio EQ Cookbook's, by Robert
-    /// Bristow-Johnson). web/eq.js draws the same curves.
-    pub fn band(band: &Band) -> Biquad {
-        let a = 10f64.powf(band.db / 40.0);
-        let w0 = 2.0 * PI * band.hz / SR as f64;
-        let (cos, alpha) = (w0.cos(), w0.sin() / (2.0 * band.q));
+    /// Bristow-Johnson). web/shapes.js draws the same curves.
+    pub fn band(shape: Shape, hz: f64, db: f64, q: f64) -> Biquad {
+        let a = 10f64.powf(db / 40.0);
+        let w0 = 2.0 * PI * hz / SR as f64;
+        let (cos, alpha) = (w0.cos(), w0.sin() / (2.0 * q));
         let shelf = 2.0 * a.sqrt() * alpha;
-        let (b, a) = match band.shape {
+        let (b, a) = match shape {
             Shape::Peak => (
                 [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a],
                 [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
@@ -290,17 +310,11 @@ impl Biquad {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Shape {
     Peak,
     LowShelf,
     HighShelf,
-}
-
-pub struct Band {
-    pub shape: Shape,
-    pub hz: f64,
-    pub db: f64,
-    pub q: f64,
 }
 
 /// Run the filters one after another over `data`.
@@ -316,6 +330,20 @@ pub fn filter(data: &mut [Frame], mut highpass: Biquad, lowpass: Option<Biquad>)
                 *f = highpass.tick(*f);
             }
         }
+    }
+}
+
+/// A filter that changes as it goes: `design` makes it anew at each step, and
+/// what it remembers carries over.
+pub fn moving_filter(data: &mut [Frame], from: usize, design: impl Fn(usize) -> Biquad) {
+    let mut filter: Option<Biquad> = None;
+    for (at, n, frame) in steps(from, data.len()) {
+        let mut next = design(frame);
+        if let Some(old) = filter {
+            (next.x1, next.x2, next.y1, next.y2) = (old.x1, old.x2, old.y1, old.y2);
+        }
+        data[at..at + n].iter_mut().for_each(|f| *f = next.tick(*f));
+        filter = Some(next);
     }
 }
 
@@ -336,16 +364,37 @@ pub fn compand(data: &mut [Frame], drop_db: f64, unity: f64) {
     if drop_db <= 0.0 {
         return; // a straight line: unity gain
     }
-    let curve = Curve::new(drop_db);
+    follow_level(data, Curve::new(drop_db), unity, 0, |_| None);
+}
+
+/// `compand` with a drop that changes as it goes.
+pub fn moving_compand(data: &mut [Frame], unity: f64, from: usize, drop_db: impl Fn(usize) -> f64) {
+    let curve = |frame| Curve::new(drop_db(frame).max(1e-6));
+    follow_level(data, curve(from), unity, from, |frame| Some(curve(frame)));
+}
+
+/// `change` gives the curve for each step, or none to keep the one there is.
+fn follow_level(
+    data: &mut [Frame],
+    mut curve: Curve,
+    unity: f64,
+    from: usize,
+    change: impl Fn(usize) -> Option<Curve>,
+) {
     let rate = |seconds: f64| 1.0 - (-1.0 / (SR as f64 * seconds)).exp();
     let (attack, decay) = (rate(ATTACK_S), rate(DECAY_S));
     let mut level = 1.0;
-    for f in data {
-        let peak = f[0].unsigned_abs().max(f[1].unsigned_abs()) as f64 / unity;
-        let delta = peak - level;
-        level += delta * if delta > 0.0 { attack } else { decay };
-        let gain = curve.gain(level);
-        *f = f.map(|s| (s as f64 * gain) as i32);
+    for (at, n, frame) in steps(from, data.len()) {
+        if let Some(next) = change(frame) {
+            curve = next;
+        }
+        for f in &mut data[at..at + n] {
+            let peak = f[0].unsigned_abs().max(f[1].unsigned_abs()) as f64 / unity;
+            let delta = peak - level;
+            level += delta * if delta > 0.0 { attack } else { decay };
+            let gain = curve.gain(level);
+            *f = f.map(|s| (s as f64 * gain) as i32);
+        }
     }
 }
 

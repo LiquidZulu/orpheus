@@ -7,10 +7,14 @@
 //!                     [channel=<gain>:<pumped> section=...]...
 //!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
 //!
+//! Settings may move: a number can also be a curve (curve.rs). A moving reverb
+//! says with `rooms=` which amounts to blend between.
+//!
 //! Python composes and decides what to run (src/orpheus/takes.py). The same
 //! arguments and files give the same bytes, on any number of cores.
 
 mod block;
+mod curve;
 mod fx;
 mod levels;
 mod par;
@@ -20,8 +24,9 @@ mod wav;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use block::{Block, Channel, Strip, Track};
-use fx::{Band, Shape};
+use block::{Band, Block, Channel, Strip, Track};
+use curve::Curve;
+use fx::Shape;
 use raw::Section;
 
 /// The only sample rate in the project (constants.SR on the Python side).
@@ -86,6 +91,14 @@ fn number(key: &str, value: &str) -> Result<f64> {
     }
 }
 
+fn curve(key: &str, value: &str) -> Result<Curve> {
+    Curve::parse(value).map_err(|e| format!("{key}: {e}").into())
+}
+
+fn numbers(key: &str, value: &str) -> Result<Vec<f64>> {
+    value.split('/').map(|v| number(key, v)).collect()
+}
+
 /// `peak:<hz>:<db>:<q>`, or `low_shelf` or `high_shelf` for the first part.
 fn band(value: &str) -> Result<Band> {
     let parts: Vec<&str> = value.split(':').collect();
@@ -99,9 +112,9 @@ fn band(value: &str) -> Result<Band> {
             "high_shelf" => Shape::HighShelf,
             _ => return Err(format!("eq: no shape called '{shape}'").into()),
         },
-        hz: number("eq", hz)?,
-        db: number("eq", db)?,
-        q: number("eq", q)?,
+        hz: curve("eq", hz)?,
+        db: curve("eq", db)?,
+        q: curve("eq", q)?,
     })
 }
 
@@ -112,7 +125,8 @@ fn track_options(args: &[String]) -> Result<Track> {
         frames: 0,
         lead: 0,
         trim: 1.0,
-        reverb: 0.0,
+        reverb: Curve::Still(0.0),
+        rooms: Vec::new(),
         strip: Strip::default(),
         sections: Vec::new(),
     };
@@ -124,18 +138,19 @@ fn track_options(args: &[String]) -> Result<Track> {
             "lead" => t.lead = value.parse()?,
             "eq" => t.strip.eq.push(band(value)?),
             "section" => t.sections.push(Section::parse(value)?),
+            "trim" => t.trim = number(key, value)?,
+            "level" => t.strip.level = number(key, value)?,
+            "rooms" => t.rooms = numbers(key, value)?,
             _ => {
                 *match key {
-                    "trim" => &mut t.trim,
                     "reverb" => &mut t.reverb,
                     "low_cut_hz" => &mut t.strip.low_cut_hz,
                     "high_cut_hz" => &mut t.strip.high_cut_hz,
                     "drive" => &mut t.strip.drive,
-                    "level" => &mut t.strip.level,
                     "pan" => &mut t.strip.pan,
                     "width" => &mut t.strip.width,
                     _ => return Err(unknown(key)),
-                } = number(key, value)?;
+                } = curve(key, value)?;
             }
         }
     }
@@ -147,7 +162,7 @@ fn track_options(args: &[String]) -> Result<Track> {
 
 fn channel(value: &str) -> Result<Channel> {
     let (gain, pumped) = value.split_once(':').ok_or("channel: expected gain:pumped")?;
-    Ok(Channel { gain: number("channel", gain)?, pumped: pumped == "1", pieces: Vec::new() })
+    Ok(Channel { gain: curve("channel", gain)?, pumped: pumped == "1", pieces: Vec::new() })
 }
 
 fn block_options(args: &[String]) -> Result<Block> {
@@ -162,13 +177,16 @@ fn block_options(args: &[String]) -> Result<Block> {
         eq: Vec::new(),
         texture: None,
         bpm: 0.0,
-        pump: 0.0,
-        saturation: 0.0,
-        wow_flutter: 0.0,
-        highpass_hz: 35.0,
-        lowpass_hz: 16000.0,
-        reverb: 0.0,
-        compress: 0.0,
+        beats: None,
+        pump: Curve::Still(0.0),
+        saturation: Curve::Still(0.0),
+        wow_flutter: Curve::Still(0.0),
+        highpass_hz: Curve::Still(35.0),
+        lowpass_hz: Curve::Still(16000.0),
+        reverb: Curve::Still(0.0),
+        rooms: Vec::new(),
+        compress: Curve::Still(0.0),
+        volume: Curve::Still(1.0),
     };
     for (key, value) in pairs(args)? {
         match key {
@@ -186,11 +204,13 @@ fn block_options(args: &[String]) -> Result<Block> {
             }
             "texture" => {
                 let (gain, path) = value.split_once(':').ok_or("texture: expected gain:path")?;
-                b.texture = Some((path.into(), number(key, gain)?));
+                b.texture = Some((path.into(), curve(key, gain)?));
             }
+            "bpm" => b.bpm = number(key, value)?,
+            "beats" => b.beats = Some(curve(key, value)?),
+            "rooms" => b.rooms = numbers(key, value)?,
             _ => {
                 *match key {
-                    "bpm" => &mut b.bpm,
                     "pump" => &mut b.pump,
                     "saturation" => &mut b.saturation,
                     "wow_flutter" => &mut b.wow_flutter,
@@ -198,8 +218,9 @@ fn block_options(args: &[String]) -> Result<Block> {
                     "lowpass_hz" => &mut b.lowpass_hz,
                     "reverb" => &mut b.reverb,
                     "compress" => &mut b.compress,
+                    "volume" => &mut b.volume,
                     _ => return Err(unknown(key)),
-                } = number(key, value)?;
+                } = curve(key, value)?;
             }
         }
     }
