@@ -82,10 +82,11 @@ class Take:
                         self.frames + MARGIN_FRAMES, patch, gm,
                         backends.patch_settings(patch, knobs))
                 if patch else gm)
+        by_name = {s.stem.name: s for s in self._stems}
         self.tracks = {
-            s.stem.name: Track(s, spec["parts"][s.stem.name]["strip"], curves,
-                               self.frames + MARGIN_FRAMES, piece_s)
-            for s in self._stems}
+            name: Track(s, spec["parts"][name]["strip"], spec["parts"][name]["chain"], by_name,
+                        curves, clock, self.frames + MARGIN_FRAMES, self.end, piece_s)
+            for name, s in by_name.items()}
         self._audible = [t for name, t in self.tracks.items() if not solo or name in solo]
 
         self._gains = {s.stem.name: curves.get(f"parts.{s.stem.name}.gain", s.stem.gain)

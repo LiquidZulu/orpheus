@@ -12,8 +12,9 @@ import json
 import math
 from pathlib import Path
 
-from . import automation, backends, kernel, paths, synth
-from .automation import Automation, Curve
+from . import automation, backends, effects, kernel, paths, synth
+from .automation import Automation, Curve, Setting
+from .composer import Clock
 from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
@@ -246,8 +247,11 @@ class Track:
     """A stem with its own effects, ready to mix: in pieces that meet exactly.
     Gain and pump belong to the mix, so changing them leaves this alone."""
 
-    def __init__(self, stem: GmStem | AuxStem, strip: dict, curves: Automation, frames: int,
-                 piece_s: int):
+    def __init__(self, stem: GmStem | AuxStem, strip: dict, chain: list[dict],
+                 stems: dict[str, GmStem | AuxStem], curves: Automation, clock: Clock,
+                 frames: int, end: int, piece_s: int):
+        """`stems`: all of the song's by name, for the effects that listen to
+        another one. They hear it dry, or two could wait for each other."""
         self.source = stem
         self.name = stem.stem.name
         path = f"parts.{self.name}"
@@ -260,13 +264,21 @@ class Track:
                        if k in STRIP and v != STRIP[k][0]}
         # enough for the filters and the reverb to settle
         most = automation.highest(reverb)
-        self._lead = int(SR * (0.3 + reverb_s(most * 70, 40 + most * 50)))
+        after = int(SR * reverb_s(most * 70, 40 + most * 50))
+        self._clock = clock
+        # one that listens to a part that is not there does nothing
+        self._chain = [e for e in effects.ready(chain, f"{path}.chain", curves, clock, frames, end)
+                       if e.part is None or e.part in stems]
+        self._keys = [stems[e.part] if e.part else None for e in self._chain]
+        self._ahead = sum(e.ahead for e in self._chain)
+        self._lead = int(SR * 0.3) + after + sum(e.past for e in self._chain)
         self._rooms = {"rooms": "/".join(map(repr, reverb.rooms()))} if isinstance(reverb, Curve) else {}
         self.key = digest(paths.ENGINE_VERSION, "track", stem.key, frames, piece_s,
-                          automation.key([reverb, self._strip, self._eq]))
+                          automation.key([reverb, self._strip, self._eq]), self._chain_key(len(self._chain)))
         self.plan()
 
     def plan(self) -> None:
+        self._measure()
         self.pieces = [self._piece(i, start, min(self._size, self._frames - start))
                        for i, start in enumerate(range(0, self._frames, self._size))]
 
@@ -274,20 +286,75 @@ class Track:
         return paths.cache_dir() / "tracks" / self.key
 
     def _piece(self, i: int, start: int, frames: int) -> Task:
-        lo, hi = max(0, start - self._lead), start + frames
-
         def make(tmp: Path) -> None:
-            strip = automation.arguments(self._strip, lo, hi)
-            if "drive" in strip:
-                strip["level"] = self.source.usual_rms()
-            kernel.track(
-                tmp, [self.source.audio(k) for k in self.source.overlapping(lo, hi)],
-                strip, [automation.arguments(b, lo, hi) for b in self._eq],
-                start=start, frames=frames, lead=self._lead, trim=self.source.trim,
-                reverb=automation.argument(self._reverb, lo, hi), **self._rooms)
+            self._render(tmp, start, frames, len(self._chain), self._strip, self._reverb)
 
         return self.source.scheduler.task(self.folder() / f"{i:03d}.f32", make,
-                                          lambda: self.source.needs(lo, hi))
+                                          lambda: self._needs(start, frames, len(self._chain)))
+
+    def _needs(self, start: int, frames: int, effects_on: int) -> list[Task]:
+        lo, hi = max(0, start - self._lead), start + frames + self._ahead
+        out = [*self._measured.values(), *self.source.needs(lo, hi)]
+        for key in self._keys[:effects_on]:
+            if key:
+                out += key.needs(lo, hi)
+        return out
+
+    def _render(self, out: Path, start: int, frames: int, effects_on: int, strip: dict,
+                reverb: Setting) -> None:
+        """Frames of the track, with the first so many of its effects."""
+        lo, hi = max(0, start - self._lead), start + frames + self._ahead
+        given = automation.arguments(strip, lo, hi)
+        if "drive" in given or effects_on:
+            given["level"] = self.source.usual_rms()
+        chain = []
+        for i, (e, key) in enumerate(zip(self._chain[:effects_on], self._keys)):
+            more, sections = {}, []
+            if i in self._measured:
+                more["gain"] = float(self._measured[i].target.read_text())
+            if key:
+                more["key_gain"] = key.trim / max(key.usual_rms(), 1e-9)
+                sections = [key.audio(k) for k in key.overlapping(lo, hi)]
+            chain.append((effects.argument(e, self._clock, lo, hi, more), sections))
+        rooms = self._rooms if isinstance(reverb, Curve) else {}
+        kernel.track(
+            out, [self.source.audio(k) for k in self.source.overlapping(lo, hi)],
+            given, [automation.arguments(b, lo, hi) for b in self._eq], chain,
+            start=start, frames=frames, lead=self._lead, ahead=self._ahead,
+            trim=self.source.trim, reverb=automation.argument(reverb, lo, hi), **rooms)
+
+    def _measure(self) -> None:
+        """Tasks for the effects that must know how loud the track is by then:
+        the busiest section, as it comes out of the effects before them."""
+        self._measured: dict[int, Task] = {}
+        a, b = self.source.spans[self.source.busiest]
+        plain = {k: v for k, v in self._strip.items() if k not in ("pan", "width")}
+        for i, e in enumerate(self._chain):
+            if e.kind.name != "normalize":
+                continue
+
+            def make(tmp: Path, i: int = i, by: str = e.settings["by"]) -> None:
+                heard = tmp.with_suffix(".f32")
+                try:
+                    self._render(heard, a, b - a, i, plain, 0.0)
+                    levels = kernel.levels(kernel.Section(a, heard), peak=by == "peak")
+                finally:
+                    heard.unlink(missing_ok=True)
+                own = max(levels) if by == "peak" else _active_rms(levels)
+                usual = self.source.usual_rms()
+                tmp.write_text(repr(usual / own if own > 1e-9 else 1.0))
+
+            # planned one after another: each may need those before it
+            task = self.source.scheduler.task(self.folder() / f"gain-{i}", make,
+                                              lambda i=i: self._needs(a, b - a, i))
+            self._measured[i] = task
+
+    def _chain_key(self, count: int) -> str:
+        """The first so many effects, for a cache key."""
+        return digest(automation.key([e.key() for e in self._chain[:count]]),
+                      *(k.key for k in self._keys[:count] if k),
+                      # what is in time with the music moves with it
+                      self._clock.key if any(e.slice for e in self._chain[:count]) else "")
 
     def overlapping(self, lo: int, hi: int) -> range:
         return range(lo // self._size, min(len(self.pieces), (hi - 1) // self._size + 1))

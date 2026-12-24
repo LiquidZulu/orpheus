@@ -1,11 +1,13 @@
 //! orpheus-dsp: everything orpheus does to samples, one small job per run.
 //!
-//!   orpheus-dsp levels section=<start>:<f32>
+//!   orpheus-dsp levels section=<start>:<f32> peak=<0|1>
 //!   orpheus-dsp track out=<track.f32> start= frames= lead= trim= reverb= [eq=...]
 //!                     [low_cut_hz= high_cut_hz= drive= level= pan= width=] section=...
+//!                     [ahead= [fx=<kind>;<setting>=<value>;... [key=<start>:<f32>]...]...]
 //!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...] [eq=...]
 //!                     [channel=<gain>:<pumped> section=...]...
 //!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
+//!   orpheus-dsp profile fx=...
 //!
 //! Settings may move: a number can also be a curve (curve.rs). A moving reverb
 //! says with `rooms=` which amounts to blend between.
@@ -15,6 +17,7 @@
 
 mod block;
 mod curve;
+mod effects;
 mod fx;
 mod levels;
 mod par;
@@ -26,6 +29,7 @@ use std::process::ExitCode;
 
 use block::{Band, Block, Channel, Strip, Track};
 use curve::Curve;
+use effects::Effect;
 use fx::Shape;
 use raw::Section;
 
@@ -36,7 +40,13 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `-` for the options: there is one on each line of stdin, being too long
+    // for a command line
+    if args.len() == 2 && args[1] == "-" {
+        args.pop();
+        args.extend(std::io::stdin().lines().map_while(std::result::Result::ok));
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -48,9 +58,11 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<()> {
     match args {
-        [cmd, option] if cmd == "levels" => match option.split_once('=') {
-            Some(("section", section)) => levels::run(&Section::parse(section)?.path),
-            _ => Err("levels: expected section=...".into()),
+        [cmd, options @ ..] if cmd == "levels" => match pairs(options)?[..] {
+            [("section", section), ("peak", peak)] => {
+                levels::run(&Section::parse(section)?.path, peak == "1")
+            }
+            _ => Err("levels: expected section=... peak=...".into()),
         },
         [cmd, options @ ..] if cmd == "track" => block::track(&track_options(options)?),
         [cmd, options @ ..] if cmd == "block" => block::run(&block_options(options)?),
@@ -67,6 +79,12 @@ fn run(args: &[String]) -> Result<()> {
                 }
             }
             block::export(&out, &blocks, gain, level)
+        }
+        [cmd, options @ ..] if cmd == "profile" => {
+            let options = pairs(options)?;
+            let chain: Result<Vec<_>> = options.iter().map(|(_, fx)| Effect::parse(fx)).collect();
+            effects::profile(&chain?);
+            Ok(())
         }
         _ => {
             Err("usage: orpheus-dsp levels|track|block|export ... (see native/src/main.rs)".into())
@@ -124,11 +142,13 @@ fn track_options(args: &[String]) -> Result<Track> {
         start: 0,
         frames: 0,
         lead: 0,
+        ahead: 0,
         trim: 1.0,
         reverb: Curve::Still(0.0),
         rooms: Vec::new(),
         strip: Strip::default(),
         sections: Vec::new(),
+        effects: Vec::new(),
     };
     for (key, value) in pairs(args)? {
         match key {
@@ -136,6 +156,12 @@ fn track_options(args: &[String]) -> Result<Track> {
             "start" => t.start = value.parse()?,
             "frames" => t.frames = value.parse()?,
             "lead" => t.lead = value.parse()?,
+            "ahead" => t.ahead = value.parse()?,
+            "fx" => t.effects.push(Effect::parse(value)?),
+            "key" => {
+                let effect = t.effects.last_mut().ok_or("key: must follow an fx")?;
+                effect.key.push(Section::parse(value)?);
+            }
             "eq" => t.strip.eq.push(band(value)?),
             "section" => t.sections.push(Section::parse(value)?),
             "trim" => t.trim = number(key, value)?,

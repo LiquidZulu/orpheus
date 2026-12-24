@@ -18,6 +18,7 @@ class Clock:
     def __init__(self, bpm: float, bars: int, moving: Curve | None = None):
         self.bpm, self.bars = bpm, bars
         self.moves = moving is not None
+        self.key = f"{bpm}/{moving.key if moving else ''}"  # for cache keys
         if moving is not None:
             # beats gone by at each of the curve's samples
             self._beats = [0.0]

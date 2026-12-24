@@ -67,19 +67,22 @@ class Section:
         return f"{self.start}:{self.file}"
 
 
-def levels(section: Section) -> list[float]:
-    """The mean square of each half second of a section."""
-    out = _run([build(), "levels", f"section={section}"], "measuring loudness")
+def levels(section: Section, peak: bool = False) -> list[float]:
+    """The mean square, or the peak, of each half second of a section."""
+    out = _run([build(), "levels", f"section={section}", f"peak={int(peak)}"], "measuring loudness")
     return [float(v) for v in out.split()]
 
 
 def track(out: Path, sections: list[Section], strip: dict, eq: list[dict],
-          **params: float | str) -> None:
+          effects: list[tuple[str, list[Section]]], **params: float | str) -> None:
     """A stretch of one stem with its own effects. `strip` and `params` are the
     fields of `Strip` and `Track` in native/src/block.rs. Here and in `block`,
-    a setting that moves is given as text (automation.Curve.window)."""
+    a setting that moves is given as text (automation.Curve.window). `effects`
+    come from effects.argument, each with the sections it listens to."""
     _run([build(), "track", f"out={out}", *_numbers(params), *_numbers(strip),
-          *_bands(eq), *(f"section={s}" for s in sections)], "track effects")
+          *_bands(eq), *(f"section={s}" for s in sections),
+          *(a for given, keys in effects for a in (f"fx={given}", *(f"key={k}" for k in keys)))],
+         "track effects")
 
 
 def block(out: Path, channels: list[tuple[float | str, bool, list[Section]]],
@@ -117,7 +120,11 @@ def export(out: Path, blocks: list[Path], gain: float, level: float) -> None:
 
 def _run(cmd: list, what: str) -> str:
     """Run the kernel; returns its stdout."""
-    proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    cmd = [str(c) for c in cmd]
+    lines = None
+    if sum(map(len, cmd)) > 100_000:  # Linux takes 128 kB in one argument
+        cmd, lines = [*cmd[:2], "-"], "\n".join(cmd[2:])
+    proc = subprocess.run(cmd, input=lines, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RenderError(f"{what} failed (exit {proc.returncode}): "
                           f"{proc.stderr.strip()[-800:]}")

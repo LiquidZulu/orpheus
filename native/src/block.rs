@@ -13,6 +13,7 @@ use std::f64::consts::PI;
 use std::path::PathBuf;
 
 use crate::curve::{steps, Curve, STEP};
+use crate::effects::{self, Effect, Sound};
 use crate::fx::{self, Biquad, Frame, Reverb, Shape};
 use crate::raw::Section;
 use crate::{par, raw, wav, Result, SR};
@@ -39,6 +40,8 @@ pub struct Track {
     pub frames: usize,
     /// As in `Block`.
     pub lead: usize,
+    /// Frames after the end that are also rendered, for effects that look ahead.
+    pub ahead: usize,
     /// Brings the stem to its reference loudness.
     pub trim: f64,
     pub reverb: Curve,
@@ -47,6 +50,8 @@ pub struct Track {
     pub strip: Strip,
     /// Overlapping, in order.
     pub sections: Vec<Section>,
+    /// Between the equalizer and the stereo controls.
+    pub effects: Vec<Effect>,
 }
 
 /// A track in the mix.
@@ -166,9 +171,15 @@ pub fn run(b: &Block) -> Result<()> {
 pub fn track(t: &Track) -> Result<()> {
     let from = t.start.saturating_sub(t.lead);
     let gain = (t.trim * UNITY) as f32;
-    let joined = join(&t.sections, from, t.start + t.frames - from, SECTION_FADE)?;
+    let long = t.start + t.frames - from;
+    let joined = join(&t.sections, from, long + t.ahead, SECTION_FADE)?;
     let mut data: Vec<Frame> = joined.iter().map(|f| f.map(|s| (s * gain) as i32)).collect();
-    t.strip.apply(&mut data, from);
+    t.strip.tone(&mut data, from);
+    if !t.effects.is_empty() {
+        insert(&mut data, t, from)?;
+        data.truncate(long);
+    }
+    t.strip.place(&mut data, from);
     reverb(&mut data, &t.reverb, &t.rooms, from, 0.01, |amount| Reverb {
         reverberance: (amount * 70.0).round_ties_even(),
         damping: 50.0,
@@ -176,6 +187,35 @@ pub fn track(t: &Track) -> Result<()> {
         pre_delay_ms: 12.0,
     });
     raw::write(&t.out, &to_float(&data[t.start - from..]), None)
+}
+
+/// Run a track's effects over it.
+fn insert(data: &mut [Frame], t: &Track, from: usize) -> Result<()> {
+    let split = |frames: &[[f32; 2]]| Sound {
+        ch: [0, 1].map(|c| frames.iter().map(|f| f[c]).collect()),
+        from,
+    };
+    let keys: Vec<Option<Sound>> = t
+        .effects
+        .iter()
+        .map(|e| {
+            Ok(match e.key.is_empty() {
+                true => None,
+                false => {
+                    let mut key = split(&join(&e.key, from, data.len(), SECTION_FADE)?);
+                    let gain = e.key_gain() as f32;
+                    key.ch.iter_mut().flatten().for_each(|s| *s *= gain);
+                    Some(key)
+                }
+            })
+        })
+        .collect::<Result<_>>()?;
+    let mut x = split(&to_float(data));
+    effects::run(&mut x, &t.effects, t.strip.level, &keys)?;
+    for (i, f) in data.iter_mut().enumerate() {
+        *f = [0, 1].map(|c| (x.ch[c][i] as f64 * UNITY) as i32);
+    }
+    Ok(())
 }
 
 fn to_float(data: &[Frame]) -> Vec<[f32; 2]> {
@@ -237,7 +277,8 @@ fn cut(data: &mut [Frame], from: usize, hz: &Curve, off: impl Fn(f64) -> bool, d
 }
 
 impl Strip {
-    fn apply(&self, data: &mut [Frame], from: usize) {
+    /// Drive, cuts and equalizer.
+    fn tone(&self, data: &mut [Frame], from: usize) {
         match self.drive.still() {
             _ if self.level <= 0.0 => {}
             Some(amount) if amount <= 0.0 => {}
@@ -254,6 +295,10 @@ impl Strip {
             band.apply(data, from);
         }
         cut(data, from, &self.high_cut_hz, |hz| hz >= 19999.0, Biquad::lowpass);
+    }
+
+    /// Pan and width.
+    fn place(&self, data: &mut [Frame], from: usize) {
         if self.pan.still() != Some(0.0) || self.width.still() != Some(1.0) {
             // constant power, and unity in the middle
             let sides = |pan: f64| {

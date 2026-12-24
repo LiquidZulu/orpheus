@@ -88,6 +88,8 @@ CUE_DEFAULTS: dict[str, Any] = {
     "overrides": {},
 }
 
+PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]  # the parts with notes
+
 # modes ordered bright -> dark, used by the tension macro
 _MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
                   "melodic_minor", "minor", "aeolian", "harmonic_minor",
@@ -187,6 +189,7 @@ def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
 
 
 def _sanitize(spec: dict, warnings: list[str]) -> dict:
+    from . import effects  # needs the composer, which needs this
     for dotted, (lo, hi) in _CLAMPS.items():
         _clamp_path(spec, dotted, lo, hi, warnings)
     master = spec["fx"]["master"]
@@ -200,6 +203,8 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
             if key in part:
                 _clamp_path(spec, f"parts.{pname}.{key}", lo, hi, warnings)
         _sanitize_sound(pname, part, warnings)
+        part["chain"] = effects.clean(part.get("chain"), f"parts.{pname}.chain", pname,
+                                      PLAYED, warnings)
         part["look"] = automation.look(part.get("look"), f"parts.{pname}.look", warnings)
     t = spec.get("tempo", {})
     if isinstance(t, dict):
@@ -382,7 +387,7 @@ def resolve_choices(spec: dict, labels: tuple) -> dict:
 
     for pname, part in (spec.get("parts") or {}).items():
         if isinstance(part, dict):
-            for key in list(part):
+            for key in set(part) - {"chain"}:  # that is a list by itself
                 pick(part, key, f"parts.{pname}.{key}")
     for path in _CHOICE_PATHS:
         node = spec

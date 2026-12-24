@@ -14,7 +14,7 @@ use crate::SR;
 
 pub type Frame = [i32; 2];
 
-const FULL_SCALE: f64 = 2_147_483_648.0;
+pub const FULL_SCALE: f64 = 2_147_483_648.0;
 
 /// Round half away from zero, saturating at the i32 limits.
 #[inline(always)]
@@ -106,7 +106,7 @@ pub fn moving_reverb(data: &mut [Frame], rooms: &[(Reverb, Vec<f32>)]) {
 }
 
 /// One output channel's reverberation: the sum of both inputs' filter banks.
-fn wet(input: &[Frame], p: &Reverb, side: isize) -> Vec<f32> {
+pub fn wet(input: &[Frame], p: &Reverb, side: isize) -> Vec<f32> {
     let scale = p.room / 100.0 * 0.9 + 0.1;
     let a = -1.0 / (1.0f64 - 0.3).ln();
     let b = 100.0 / ((1.0f64 - 0.98).ln() * a + 1.0);
