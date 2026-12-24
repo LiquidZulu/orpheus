@@ -136,10 +136,12 @@ function seedControl(item, commit) {
 }
 
 function menuControl(item, commit) {
-  const options = item.type === "instrument" ? catalog.instruments
-    : item.type === "soundfont" ? catalog.soundfonts : item.options;
-  const input = el("select", {}, ...options.map((value) =>
-    el("option", { value, textContent: item.labels?.[value] ?? value })));
+  const option = (value) => el("option", { value,
+    textContent: item.labels?.[value] ?? value.replaceAll("_", " ") });
+  const input = el("select", {}, ...(item.type === "instrument"
+    ? Object.entries(catalog.instruments).map(([label, names]) =>
+      el("optgroup", { label }, ...names.map(option)))
+    : (item.type === "soundfont" ? catalog.soundfonts : item.options).map(option)));
   input.addEventListener("change", () => commit(input.value));
   return { nodes: [input], input, show: (v) => { input.value = String(v ?? ""); } };
 }

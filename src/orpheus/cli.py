@@ -99,8 +99,10 @@ def cmd_list(args) -> int:
 def cmd_instruments(args) -> int:
     from . import gm
     from .composer.drums import STYLE_NAMES
-    for i, name in enumerate(gm.PROGRAM_NAMES):
-        print(f"  {i:3d}  {name}")
+    for family, names in gm.FAMILIES.items():
+        print(f"{family}:")
+        for name in names:
+            print(f"  {gm.PROGRAMS[name]:3d}  {name}")
     print("\ndrum styles: " + ", ".join(STYLE_NAMES))
     return 0
 
