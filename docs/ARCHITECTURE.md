@@ -21,11 +21,11 @@ composer.compose         bars/bpm chosen so the piece ends exactly on the
                          cue duration; sections from energy_curve; chord
                          timeline from seeded progression choice; per-part
                          note generation
-stems.py                 each stem in sections of about 10 s, cut where the
+stems.py                 each stem in sections of about 6 s, cut where the
                          fewest notes sound: libfluidsynth (synth.py), or
                          the aux renderer (backends.py) plus a loudness trim
-takes.py                 the song in fixed 10 s blocks, each mixed from the
-                         sections around it by the native kernel: gains,
+takes.py                 the song in blocks (2 s), each mixed from the
+                         sections around it by the native kernel: strips, gains,
                          reverb, sidechain pump, texture, saturation,
                          wow/flutter, highpass, lowpass, glue reverb, compand
 scheduler.py             what to render next
@@ -50,7 +50,7 @@ did. So anything that used to need the whole song is replaced:
 | scaling down by the peak | two bits of headroom between effects, then a limiter |
 | matching an aux stem's loudness | measured on its busiest section only |
 | texture level relative to the music | the music's level, judged from the notes and one section per stem |
-| filter, reverb and compressor memory | 6 s of lead-in per block |
+| filter, reverb and compressor memory | lead-in per block, as long as its reverbs ring (`Take._lead`): blocks of any length agree to -180 dB |
 | an oscillator's phase | cuts between notes, and 10 ms crossfades |
 
 The studio's player (`web/player.js`) schedules blocks on the audio clock and
@@ -100,8 +100,8 @@ one. `cache.py` deletes what was used longest ago past `ORPHEUS_CACHE_GB`
 
 `server.py` is a stdlib ThreadingHTTPServer bound to 127.0.0.1; its docstring
 lists the API. Rendering a take returns at once, and progress arrives as
-server-sent events. The dial layout is a declarative `CONTROLS` table served
-to the frontend, so adding a dial = adding one dict entry.
+server-sent events. `desk.py` describes the dials and tracks, and the page
+(`web/controls.js`, `web/desk.js`) renders them generically.
 `POST /api/save` deep-merges live overrides into the cue's `overrides`
 (vibe macros to cue top-level) and rewrites the video JSON.
 
@@ -110,7 +110,8 @@ to the frontend, so adding a dial = adding one dict entry.
 - New drum style: one template dict in `composer/drums.py`.
 - New texture: one function in `textures.py` + registry entry, and its
   name in `takes.TEXTURE_KINDS`.
-- New dial: one entry in `server.CONTROLS` (path must exist in schema).
+- New dial: one entry in `desk.py` (path must exist in schema).
+- New knob on a synth: one `param(...)` in the patch (docs/AUX.md).
 - New part behaviour: `composer/parts.py`, consume a new spec key with a
   default in `schema.GENRE_DEFAULTS`.
 - Bump `paths.ENGINE_VERSION` whenever generation logic changes, so caches

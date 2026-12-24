@@ -58,7 +58,7 @@ with `ORPHEUS_AUX_PATCH_DIR` in the environment pointing at `aux/patches/`,
 and talks to it in lines of JSON. The renderer first prints
 
 ```json
-{"protocol": 2, "build": "<changes whenever its output might>"}
+{"protocol": 3, "build": "<changes whenever its output might>"}
 ```
 
 then answers requests for *sections* of stems, in any order, up to `n` at a
@@ -74,6 +74,16 @@ interleaved little-endian f32 stereo. A section must not need the ones before
 it: start `preroll` frames early with fresh voices and the clock set to that
 moment. Reply with `{"id": 7}`, or `{"id": 7, "error": "..."}`. EOF on stdin
 means exit.
+
+For `{"id": 8, "describe": "<patch>"}`, reply with the patch's knobs, and for a
+kit the GM percussion keys it plays (else `null`):
+
+```json
+{"id": 8, "keys": null, "params": [
+  {"name": "harshness", "label": "harshness", "default": 0, "min": 0, "max": 1}]}
+```
+
+A job may have `"params": {"harshness": 0.4}`: the knobs that were turned.
 
 `job.json`:
 
@@ -101,8 +111,8 @@ means exit.
   its own voices and may ignore unknown keys.
 - `vel` is 0..1. Patches should treat it as both level and, where it
   fits the sound, timbre (filter opening etc.).
-- The patch is plain auxlang source with three extra bindings in scope:
-  `job` (the parsed job), `notes` (the note list as a pattern — poly
+- The patch is plain auxlang source with extra bindings in scope: `param` and
+  `rings` (below), `job` (the parsed job), `notes` (the note list as a pattern — poly
   lanes, exact micro-timing, a `vel` record field) and `notesWhere(fn)`
   (a sub-pattern of matching notes, e.g. one GM drum key). A melodic
   stem patch:
@@ -128,12 +138,27 @@ means exit.
 3. **Honest `build`**: it is part of the cache key. If it stays the same
    after a change in sound, orpheus keeps playing the old one.
 
+### Knobs
+
+A patch says what can be turned on it, where it uses it:
+
+```js
+s.saw().lpf(param("brightness", 92, 62, 125), 0.3)   // name, default, min, max
+```
+
+In the patch that is just a number. The studio builds the patch's panel from
+these calls, and docs set them under the part's `synth`. Shared names help
+(`harshness`, `brightness`, `attack`, `echo`), and the default should be the
+sound you want: it is also what the loudness match is measured with.
+
 ### Writing patches that cut well
 
 Sections join between notes with a 10 ms crossfade. Envelopes, `seq`, `tempo`
 and functions of time line up across the cut. What runs freely does not: a
 slow LFO made from an oscillator starts over in each section (use a function
-of time instead), and an echo longer than about 5 s is cut short.
+of time instead). A patch that keeps sounding for more than about 4 s after a
+note, such as an echo with much feedback, must say so with `rings(seconds)`,
+or its tail is cut short.
 
 ## What orpheus still does for aux stems
 

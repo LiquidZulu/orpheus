@@ -224,8 +224,22 @@ def cmd_prompt(args) -> int:
         p = docs / doc
         if p.exists():
             sections.append(f"\n{'=' * 60}\n{p.read_text(encoding='utf-8')}")
+    patches = _patch_catalog()
+    if patches:
+        sections.append(f"\n{'=' * 60}\n## Installed aux patches and their knobs\n\n"
+                        "For `aux_patch`, and for `synth` as knob: value. Shown as "
+                        "default (lowest..highest).\n\n" + patches)
     print("\n".join(sections))
     return 0
+
+
+def _patch_catalog() -> str:
+    from . import desk
+    try:
+        return desk.catalog_text()
+    except Exception as e:  # the prompt is useful without it
+        print(f"note: could not list the aux patches: {e}", file=sys.stderr)
+        return ""
 
 
 def main(argv: list[str] | None = None) -> int:

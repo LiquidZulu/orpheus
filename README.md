@@ -52,19 +52,28 @@ orpheus instruments              # all 128 instrument names + drum styles
 
 ### The studio UI (`orpheus serve`)
 
-Pick a video + cue, turn dials (vibe, groove, harmony, instruments, mix,
-color) and listen. Playback starts as soon as the part under the playhead is
-rendered, usually within a second; the bar fills in as the rest follows,
-outward from the playhead. Click anywhere in it to jump there, and rendering
-follows. Turn a dial while it plays and the music carries on, switching over
-at the same spot when the new version is ready.
+Pick a video + cue and listen. Playback starts as soon as the part under the
+playhead is rendered, usually within a second, and rendering spreads outward
+from there. Click anywhere in the tracks to jump. Change something while it
+plays and the music carries on, switching over at the same spot.
 
-**Render behind : ahead** sets how much is rendered before the playhead for
-what comes after it (1 : 2 unless you change it).
+- **Tracks:** a lane of notes per part. **M** turns a part off, **S** plays it
+  alone (and then *download* gives you just that part). Click a name to open it.
+- **Sound:** pick the synth or instrument and turn its knobs, such as the
+  harshness of a wave or the length of a kick. Every synth brings its own.
+- **Channel:** volume, reverb, drive, cuts, pan and width.
+- **Pattern** (drums): what the style plays, to draw on. Drag to draw or erase.
+- **Song dials** below: vibe, tempo, harmony, master.
 
-The history list lets you A/B takes, and *download WAV* saves one. **Save to
-doc** writes your dial changes back into the video JSON as cue `overrides`, so
-renders from the CLI reproduce exactly what you heard.
+Numbers can be typed; double-click a name to undo it. The history goes back to
+an earlier take, dials included. **Save to doc** writes your changes into the
+video JSON as cue `overrides`, so the CLI renders exactly what you heard, and an
+LLM can go on from there: everything on the page is a line in the docs.
+
+**Rendering**, on the left: *chunk* is the length of the pieces the song renders
+in (2 s). Smaller ones play sooner after a change, but the whole song takes a
+little longer; the sound is the same. *Behind : ahead* is how much is rendered
+before the playhead for what comes after it.
 
 ### Writing docs with an LLM — start here
 

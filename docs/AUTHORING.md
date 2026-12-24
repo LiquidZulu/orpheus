@@ -175,6 +175,23 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 | `reverb` | 0-1 per-stem reverb send |
 | `activation` | 0-1: the stem only plays when the moment-to-moment energy (cue `energy` × section curve) reaches this. Low = always present, high = only at peaks. This is how arrangements build |
 | `humanize` | 0-0.1 timing/velocity looseness |
+| `synth` | the sound's own knobs, see below |
+| `strip` | the part's channel strip, see below |
+
+These two are for sound design. Leave them out until a sound needs it: the
+defaults are the sound as its maker meant it.
+
+- `synth`, with an `aux_patch`: that patch's knobs, listed with the patches at
+  the end of this prompt if any are installed, e.g.
+  `"synth": {"harshness": 0.4, "brightness": 110}`. Without one, for the GM
+  instrument: `brightness` -1..1, `resonance` 0..1, `attack` 0..6, `decay`
+  -4..4, `release` -4..4 (each step doubles or halves the time), `vibrato`
+  0..1, `detune` -1..1. All 0 by default.
+  Knobs belong to one sound: don't combine them with a list of `aux_patch`
+  options, unless every option has them with a similar range.
+- `strip`: `drive` 0-1 (harshness for any sound), `low_cut_hz` 0-2000,
+  `high_cut_hz` 200-20000, `pan` -1..1, `width` 0-2 (1 = as it is). E.g. a
+  muffled, narrow arp: `"strip": {"high_cut_hz": 1800, "width": 0.4}`.
 
 Part-specific keys:
 
@@ -195,6 +212,23 @@ Part-specific keys:
   `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
   `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
   controls phrase-end fills.
+- `drums.grid`: a pattern of your own instead of a `style`. One line of 16
+  steps per bar for each drum; `.` rest, `o` soft, `x` normal, `X` loud, or a
+  digit 1-9; spaces are ignored. Up to 4 bars; shorter lines repeat. Write one
+  when the cue needs a particular groove, else pick a style.
+
+  ```json
+  "drums": {"grid": {
+    "kick":       "X... ..x. x... ....",
+    "snare":      ".... X... .... X..o",
+    "hat_closed": "7.5. 7.5. 7.5. 7.57"}}
+  ```
+
+  Drums: `kick kick_soft snare snare_soft clap rim hat_closed hat_pedal
+  hat_open shaker tambourine ride crash tom_low tom_mid tom_high cowbell
+  conga_low conga_high claves triangle_mute triangle_open`. A synthesized kit
+  may lack some of them. `fills` and `activation` still apply; `intensity`
+  does not.
 - `texture`: `type` `none`/`vinyl`/`tape`/`rain` + `gain`. Gain is
   *relative to the music's level*: 0.2 puts the noise ~14 dB under the
   music, whatever the genre's loudness. 0.15-0.25 is tasteful; 0.4+ is a
