@@ -4,6 +4,15 @@ version = "0.1.0"
 edition = "2021"
 description = "orpheus's audio kernel: stem reverb, mixdown and mastering"
 
+[[bin]]
+name = "orpheus-dsp"
+path = "src/main.rs"
+
+[lib]
+name = "orpheus_player"
+path = "src/player.rs"
+crate-type = ["cdylib"]
+
 # std only, on purpose: builds offline, nothing to vendor.
 [dependencies]
 

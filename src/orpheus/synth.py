@@ -13,12 +13,14 @@ import shutil
 import threading
 from array import array
 from collections import defaultdict
-from ctypes import POINTER, c_char_p, c_double, c_float, c_int, c_void_p
+from ctypes import c_char_p, c_double, c_float, c_int, c_void_p
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from .automation import Curve
 from .constants import SR
+from .errors import RenderError
 
 # conservative: dense stems must never clip inside fluidsynth
 GAIN = 0.35
@@ -78,8 +80,7 @@ def moving(settings: dict) -> Moving:
             if isinstance(settings.get(k.name), Curve)]
 
 
-class RenderError(RuntimeError):
-    pass
+MOVED, OFF, ON = -1, 0, 1  # in the order they go within a step
 
 
 class _SoundFont:
@@ -123,37 +124,27 @@ class _SoundFont:
             lib.fluid_synth_program_change(synth, channel, program)
         for generator, offset in gens:
             lib.fluid_synth_set_gen(synth, channel, generator, offset)
-        # (step, offs before ons, pitch, velocity)
-        events = [(on // STEP, 1, pitch, vel) for on, _, pitch, vel in notes]
-        events += [(max(off // STEP, on // STEP + 1), 0, pitch, 0)
-                   for on, off, pitch, _ in notes]
         # from the first note still heard, so it has its attack behind it
         begin = min([start // STEP, *(on // STEP for on, *_ in notes)])
         end = -(-(start + frames) // STEP)
-        if curves:  # moves come before the notes of their step
-            events += [(step, -1, 0, 0) for step in range(begin, end)
-                       if step % MOVE == 0 or step == begin]
+        # (step, kind, pitch or generator, velocity or value): moves, then offs, then ons
+        events = [(on // STEP, ON, pitch, vel) for on, _, pitch, vel in notes]
+        events += [(max(off // STEP, on // STEP + 1), OFF, pitch, 0)
+                   for on, off, pitch, _ in notes]
+        for generator, scale, curve in curves:
+            last = None
+            for step in range(begin - begin % MOVE, end, MOVE):
+                value = curve.at(step * STEP / SR) * scale
+                if value != last:
+                    events.append((max(step, begin), MOVED, generator, value))
+                    last = value
         events.sort()
         out = array("f", bytes((end - begin) * STEP * 8))
-        address = out.buffer_info()[0]
-        at = begin
-        for step, is_on, pitch, vel in [*events, (end, 0, 0, 0)]:
-            step = min(step, end)
-            if step > at:
-                buf = ctypes.cast(address + (at - begin) * STEP * 8, POINTER(c_float))
-                lib.fluid_synth_write_float(synth, (step - at) * STEP,
-                                            buf, 0, 2, buf, 1, 2)
-                at = step
-            if step == end:
-                break
-            if is_on < 0:
-                seconds = (step - step % MOVE) * STEP / SR
-                for generator, scale, curve in curves:
-                    lib.fluid_synth_set_gen(synth, channel, generator, curve.at(seconds) * scale)
-            elif is_on:
-                lib.fluid_synth_noteon(synth, channel, pitch, vel)
-            else:
-                lib.fluid_synth_noteoff(synth, channel, pitch)
+        listed = (_Event * len(events))(*(
+            ((step - begin) * STEP, 2 if kind == MOVED else kind, what, value)
+            for step, kind, what, value in events))
+        _player()(ctypes.byref(_functions(lib)), synth, channel, listed, len(events),
+                  out.buffer_info()[0], (end - begin) * STEP)
         first = (start - begin * STEP) * 2
         return out[first:first + frames * 2]
 
@@ -173,6 +164,29 @@ def render(sf2: Path, notes: list[Note], start: int, frames: int,
         font.render(notes, start, frames, program, channel, gens, curves).tofile(f)
     with _idle_lock:
         _idle[sf2].append(font)
+
+
+class _Event(ctypes.Structure):  # as in native/src/player.rs
+    _fields_ = [("at", c_int), ("kind", c_int), ("what", c_int), ("value", c_float)]
+
+
+class _Functions(ctypes.Structure):
+    _fields_ = [(name, c_void_p) for name in ("note_on", "note_off", "set_gen", "write")]
+
+
+@lru_cache
+def _functions(lib: ctypes.CDLL) -> _Functions:
+    return _Functions(*(ctypes.cast(getattr(lib, f"fluid_synth_{name}"), c_void_p)
+                        for name in ("noteon", "noteoff", "set_gen", "write_float")))
+
+
+@lru_cache
+def _player():
+    from . import kernel  # it builds itself, which not everyone needs
+    play = ctypes.CDLL(str(kernel.player())).orpheus_play
+    play.restype = None
+    play.argtypes = [c_void_p, c_void_p, c_int, c_void_p, ctypes.c_size_t, c_void_p, c_int]
+    return play
 
 
 _lib: ctypes.CDLL | None = None
@@ -220,6 +234,7 @@ def _load_library() -> ctypes.CDLL:
             ("delete_fluid_synth", None, [p]),
             ("fluid_synth_program_change", c_int, [p, c_int, c_int]),
             ("fluid_synth_set_gen", c_int, [p, c_int, c_int, c_float]),
+            # called by native/src/player.rs
             ("fluid_synth_noteon", c_int, [p, c_int, c_int, c_int]),
             ("fluid_synth_noteoff", c_int, [p, c_int, c_int]),
             ("fluid_synth_write_float", c_int,

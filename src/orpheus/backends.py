@@ -36,7 +36,7 @@ from .automation import Curve, Setting
 from .constants import SR
 from .midi import Note
 from .scheduler import WORKERS
-from .synth import RenderError
+from .errors import RenderError
 
 JOB_FORMAT = "orpheus-aux-stem"
 JOB_VERSION = 1

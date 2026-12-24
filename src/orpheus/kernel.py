@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import paths
-from .synth import RenderError
+from .errors import RenderError
 
 _build_lock = threading.Lock()
 _ready: Path | None = None
@@ -29,6 +29,11 @@ def build() -> Path:
         if _ready is None:
             _ready = _cargo_build()
         return _ready
+
+
+def player() -> Path:
+    """The library that plays events on a synth (native/src/player.rs)."""
+    return build().parent / "liborpheus_player.so"
 
 
 def _cargo_build() -> Path:
