@@ -1,5 +1,6 @@
-/* One control per setting: a slider, menu, switch or seed box on a dot-path
- * of the doc. `store` holds the doc's values and what the user changed. */
+/* One control per setting: a knob (or a picture that turns like one, looks.js),
+ * a menu, switch or seed box on a dot-path of the doc. `store` holds the doc's values and what the user changed. Settings
+ * that make a shape together are drawn in shapes.js. */
 "use strict";
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -8,9 +9,16 @@ function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === "dataset") Object.assign(node.dataset, v);
-    else if (k.startsWith("aria-")) node.setAttribute(k, v);
+    else if (k.startsWith("aria-") || k === "role") node.setAttribute(k, v);
     else node[k] = v;
   }
+  node.append(...children);
+  return node;
+}
+
+function svg(tag, attributes = {}, ...children) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attributes)) node.setAttribute(k, v);
   node.append(...children);
   return node;
 }
@@ -18,6 +26,8 @@ function el(tag, props = {}, ...children) {
 const same = (a, b) => a === b
   || (typeof a === "number" && typeof b === "number" && Math.abs(a - b) < 1e-9)
   || (a && b && typeof a === "object" && JSON.stringify(a) === JSON.stringify(b));
+
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 
 const store = {
   base: {},       // path -> the doc's value
@@ -27,15 +37,15 @@ const store = {
   get(path) { return path in this.overrides ? this.overrides[path] : this.base[path]; },
   changed(path) { return path in this.overrides; },
 
-  set(path, value) { this.setAll({ [path]: value }); },
+  set(path, value, live = false) { this.setAll({ [path]: value }, live); },
 
-  /* Several at once, as one change. */
-  setAll(values) {
+  /* Several at once, as one change. `live`: a drag that is still going on. */
+  setAll(values, live = false) {
     for (const [path, value] of Object.entries(values)) {
       if (same(value, this.base[path])) delete this.overrides[path];
       else this.overrides[path] = value;
     }
-    this.onchange(Object.keys(values));
+    this.onchange(Object.keys(values), live);
     refreshControls();
   },
   reset(paths) { this.setAll(Object.fromEntries(paths.map((p) => [p, this.base[p]]))); },
@@ -47,36 +57,231 @@ function fmt(v) {
   return String(+v.toPrecision(3));
 }
 
-/* A slider's own scale: evenly spaced steps, or a curve with more room at the
- * low end. The curved ones run 0..1000 underneath. */
-function scaleOf(item) {
-  const { min, max, curve, step } = item;
-  if (!curve) {
-    return { min, max, step: step || (max - min) / 200, to: (v) => v,
-             from: (x) => +(+x).toPrecision(6) };
-  }
+const exactly = (v) => String(+v.toPrecision(5));
+
+/* Between a setting's value and how far it is turned, 0..1. A curve gives more
+ * of the turn to the low end. `fine` turning also has steps a tenth the size,
+ * except where only whole ones make sense. */
+function scaleOf({ min, max, step, curve = 1 }) {
   return {
-    min: 0, max: 1000, step: 1,
-    to: (v) => 1000 * ((v - min) / (max - min)) ** (1 / curve),
-    from: (x) => +(min + (max - min) * (x / 1000) ** curve).toPrecision(3),
+    to: (v) => clamp((v - min) / (max - min), 0, 1) ** (1 / curve),
+    from(t, fine = false) {
+      const v = min + (max - min) * clamp(t, 0, 1) ** curve;
+      const by = fine && step < 1 ? step / 10 : step;
+      return by ? clamp(+(min + Math.round((v - min) / by) * by).toFixed(6), min, max)
+        : +v.toPrecision(fine ? 5 : 3);
+    },
   };
 }
 
+/* ------------------------------------------------------------- dragging
+ * As in Blender or Resolve: press and drag as far as you like, the cursor out
+ * of the way, and find it where you left it. `move(dx, dy, event)` gets each
+ * step, `end(moved, cancelled)` the outcome; Esc cancels. */
+let dragging = false;
+
+function grab(down, { move, end, slack = 0 }) {
+  if (down.button || dragging) return;
+  down.preventDefault();
+  const target = down.currentTarget;
+  let [travelled, moved, locked] = [0, false, false];
+  dragging = true;
+
+  const lock = () => {
+    if (down.pointerType === "touch" || !target.requestPointerLock) return;
+    // without it (refused, or gone already) the cursor just stays in sight
+    Promise.resolve(target.requestPointerLock()).then(() => {
+      locked = true;
+      document.body.classList.add("locked");
+      if (!dragging) document.exitPointerLock();
+    }, () => {});
+  };
+  const onmove = (e) => {
+    const [dx, dy] = [e.movementX, e.movementY];
+    if (Math.abs(dx) > 400 || Math.abs(dy) > 400) return; // locking can jump
+    travelled += Math.abs(dx) + Math.abs(dy);
+    if (!moved) {
+      if (travelled <= slack || !travelled) return;
+      moved = true;
+      document.body.classList.add("dragging");
+      if (slack) lock();
+    }
+    move(dx, dy, e);
+  };
+  const finish = (cancelled) => {
+    if (!dragging) return;
+    dragging = false;
+    document.body.classList.remove("dragging", "locked");
+    if (moved) swallowClick();
+    window.removeEventListener("pointermove", onmove);
+    window.removeEventListener("pointerup", onup);
+    window.removeEventListener("blur", onup);
+    document.removeEventListener("pointerlockchange", onlock);
+    if (document.pointerLockElement) document.exitPointerLock();
+    end(moved, cancelled);
+  };
+  const onup = () => finish(false);
+  const onlock = () => { if (locked && !document.pointerLockElement) finish(true); };
+  window.addEventListener("pointermove", onmove);
+  window.addEventListener("pointerup", onup);
+  window.addEventListener("blur", onup);
+  document.addEventListener("pointerlockchange", onlock);
+  if (!slack) lock(); // at once, so the cursor comes back to the very spot
+}
+
+/* The exact value, over what is being turned; null to put it away. */
+function bubble(node, item, value) {
+  const note = $("#bubble");
+  note.hidden = !node;
+  if (!node) return;
+  note.textContent = `${item.label} ${exactly(value)}`;
+  const { left, width, top, bottom } = node.getBoundingClientRect();
+  note.style.left = `${clamp(left + width / 2, 60, innerWidth - 60)}px`;
+  const above = top > 90;
+  note.style.top = `${above ? top - 6 : bottom + 6}px`;
+  note.classList.toggle("below", !above);
+}
+
+/* The click that follows a drag is no click on whatever it ended over. */
+function swallowClick() {
+  const swallow = (e) => e.stopPropagation();
+  window.addEventListener("click", swallow, true);
+  setTimeout(() => window.removeEventListener("click", swallow, true));
+}
+
+const TURN_PX = 220; // from one end to the other; ten times that with Shift
+
+/* Dragging that turns a setting: right and up is more. */
+function turnable(node, item, { get, set, slack = 0, click = () => {} }) {
+  const scale = scaleOf(item);
+  node.addEventListener("pointerdown", (down) => {
+    if (node === document.activeElement && node.matches("input")) return; // typing
+    const before = get();
+    let turned = scale.to(before);
+    if (!slack) bubble(node, item, before);
+    grab(down, {
+      slack,
+      move(dx, dy, e) {
+        turned = clamp(turned + (dx - dy) / TURN_PX * (e.shiftKey ? 0.1 : 1), 0, 1);
+        const value = scale.from(turned, e.shiftKey);
+        if (!same(value, get())) set(value, true);
+        bubble(node, item, get());
+      },
+      end(moved, cancelled) {
+        bubble(null);
+        if (cancelled) set(before);
+        else if (moved) set(get());
+        else click();
+      },
+    });
+  });
+}
+
+function turnByKeys(node, item, { get, set }) {
+  const scale = scaleOf(item);
+  node.addEventListener("keydown", (e) => {
+    const steps = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1,
+                    PageUp: 10, PageDown: -10 }[e.key];
+    if (!steps) return;
+    e.preventDefault();
+    const by = steps * (item.step || 0);
+    const value = by && !item.curve ? clamp(get() + by, item.min, item.max)
+      : scale.from(scale.to(get()) + steps / 100);
+    set(+value.toFixed(6));
+  });
+}
+
+/* A number that can be typed, or dragged like a knob. */
+function numberBox(item, { get, set }) {
+  const box = el("input", { type: "text", className: "val", autocomplete: "off",
+                            "aria-label": `${item.label}, exact` });
+  box.addEventListener("change", () => {
+    const typed = parseFloat(box.value.replace(",", "."));
+    if (Number.isFinite(typed)) set(clamp(typed, item.min, item.max));
+    show();
+  });
+  box.addEventListener("blur", () => show());
+  box.addEventListener("focus", () => { box.value = exactly(get()); });
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter") box.blur(); });
+  turnable(box, item, { get, set, slack: 3, click: () => { box.focus(); box.select(); } });
+  const show = () => { if (document.activeElement !== box) box.value = fmt(get()); };
+  box.show = show;
+  return box;
+}
+
+/* ---------------------------------------------------------------- knobs */
+const SWEEP = 270; // degrees
+
+function arc(from, to, r) {
+  const at = (t) => {
+    const a = (t * SWEEP - SWEEP / 2 - 90) * Math.PI / 180;
+    return `${(24 + r * Math.cos(a)).toFixed(2)} ${(24 + r * Math.sin(a)).toFixed(2)}`;
+  };
+  const [a, b] = from < to ? [from, to] : [to, from];
+  return `M ${at(a)} A ${r} ${r} 0 ${(b - a) * SWEEP > 180 ? 1 : 0} 1 ${at(b)}`;
+}
+
+/* A knob by itself: { node, show(value, base) }. */
+function knob(item, { get, set, reset }) {
+  const scale = scaleOf(item);
+  const lit = svg("path", { class: "lit" });
+  const mark = svg("path", { class: "doc" });
+  const hand = svg("g", {}, svg("circle", { cx: 24, cy: 24, r: 14.5, class: "cap" }),
+                   svg("line", { x1: 24, y1: 12.5, x2: 24, y2: 18.5, class: "pointer" }));
+  const node = el("div", { className: "knob", tabIndex: 0, role: "slider",
+    "aria-label": item.label, "aria-valuemin": item.min, "aria-valuemax": item.max });
+  node.append(svg("svg", { viewBox: "0 0 48 48", "aria-hidden": "true" },
+    svg("path", { class: "groove", d: arc(0, 1, 20) }), lit, mark,
+    svg("circle", { cx: 24, cy: 24, r: 16.5, class: "body" }), hand));
+  turnable(node, item, { get, set, click: () => node.focus() });
+  node.addEventListener("dblclick", reset);
+  turnByKeys(node, item, { get, set });
+  // a range around zero lights up from there
+  const rest = item.min < 0 && item.max > 0 ? scale.to(0) : 0;
+  return {
+    node,
+    show(value, base) {
+      if (typeof value !== "number") return;
+      const t = scale.to(value);
+      lit.setAttribute("d", Math.abs(t - rest) < 0.002 ? "" : arc(rest, t, 20));
+      hand.setAttribute("transform", `rotate(${t * SWEEP - SWEEP / 2} 24 24)`);
+      node.setAttribute("aria-valuenow", value);
+      node.title = `${item.label} ${exactly(value)}`;
+      const moved = typeof base === "number" && !same(value, base);
+      mark.setAttribute("d", moved ? arc(scale.to(base) - 0.004, scale.to(base) + 0.004, 20) : "");
+    },
+  };
+}
+
+/* What a control does to its setting. */
+const setting = (path) => ({
+  get: () => store.get(path),
+  set: (value, live) => store.set(path, value, live),
+  reset: () => store.reset([path]),
+});
+
+/* ------------------------------------------------------------- controls */
 const refreshers = new WeakMap(); // a control's element -> { paths, show }
 
 function buildControl(item) {
-  const wrap = el("div", { className: "ctl", dataset: { path: item.path } });
+  if (item.type in shapes) return buildShape(item);
+  const { nodes, input, show, className } = ({
+    slider: item.look ? lookControl : knobControl, toggle: toggleControl, seed: seedControl, sound: soundControl,
+  }[item.type] || menuControl)(item, (v) => store.set(item.path, v));
+  const paths = [item.path, item.instrument].filter(Boolean);
+  const wrap = el("div", { className: `ctl ${className}` });
   const label = el("label", { textContent: item.label,
                               title: `${item.path}\ndouble-click: back to the doc's value` });
-  const paths = [item.path, item.instrument].filter(Boolean);
   label.addEventListener("dblclick", () => store.reset(paths));
-  wrap.append(label);
-  const build = { slider: sliderControl, toggle: toggleControl, seed: seedControl, sound: soundControl }[item.type]
-    || menuControl;
-  const { nodes, input, show } = build(item, (v) => store.set(item.path, v));
   input.id = `ctl-${item.path}`;
   label.htmlFor = input.id;
-  wrap.append(...nodes);
+  wrap.append(label, ...nodes);
+  return register(wrap, item.path, paths, show);
+}
+
+function register(wrap, path, paths, show) {
+  wrap.classList.add("ctl");
+  wrap.dataset.path = path;
   refreshers.set(wrap, { paths, show });
   refreshControl(wrap);
   return wrap;
@@ -93,34 +298,24 @@ function refreshControls() {
   document.querySelectorAll(".ctl").forEach(refreshControl);
 }
 
-function sliderControl(item, commit) {
-  const scale = scaleOf(item);
-  const input = el("input", { type: "range", min: scale.min, max: scale.max, step: scale.step });
-  const mark = el("div", { className: "base-mark" });
-  // the number can be typed too
-  const val = el("input", { type: "text", className: "val", "aria-label": `${item.label}, exact` });
-  input.addEventListener("input", () => { val.value = fmt(scale.from(+input.value)); });
-  input.addEventListener("change", () => commit(scale.from(+input.value)));
-  val.addEventListener("change", () => {
-    const typed = parseFloat(val.value);
-    if (Number.isFinite(typed)) commit(Math.min(item.max, Math.max(item.min, typed)));
-    else refreshControls();
-  });
-  val.addEventListener("keydown", (e) => { if (e.key === "Enter") val.blur(); });
+/* A small knob with its number and name, for beside a picture. */
+function knobBox(item, { get, set }, reset = () => {}) {
+  const turn = knob(item, { get, set, reset });
+  const val = numberBox(item, { get, set });
+  const box = el("div", { className: "turn small" }, turn.node, val,
+                 el("span", { className: "name", textContent: item.label }));
+  box.show = (base) => { turn.show(get(), base); val.show(); };
+  return box;
+}
+
+function knobControl(item) {
+  const turn = knob(item, setting(item.path));
+  const val = numberBox(item, setting(item.path));
   return {
-    nodes: [el("div", { className: "slider-wrap" }, mark, input), val],
-    input,
+    className: "turn", nodes: [turn.node, val], input: turn.node,
     show(value, base) {
-      if (typeof value === "number") {
-        input.value = scale.to(value);
-        if (document.activeElement !== val) val.value = fmt(value);
-      }
-      mark.hidden = typeof base !== "number";
-      if (mark.hidden) return;
-      const at = (scale.to(base) - scale.min) / (scale.max - scale.min);
-      // the thumb is 14px wide, so its centre travels from 7px to (width - 7px)
-      mark.style.left = `calc(7px + (100% - 14px) * ${Math.min(1, Math.max(0, at))})`;
-      mark.title = `doc value: ${fmt(base)}`;
+      turn.show(value, base);
+      val.show();
     },
   };
 }
@@ -128,7 +323,7 @@ function sliderControl(item, commit) {
 function toggleControl(item, commit) {
   const input = el("input", { type: "checkbox" });
   input.addEventListener("change", () => commit(input.checked));
-  return { nodes: [input], input, show: (v) => { input.checked = !!v; } };
+  return { className: "", nodes: [input], input, show: (v) => { input.checked = !!v; } };
 }
 
 function seedControl(item, commit) {
@@ -137,7 +332,7 @@ function seedControl(item, commit) {
   const dice = el("button", { textContent: "🎲", title: "reroll this cue" });
   dice.addEventListener("click", () => commit(Math.random().toString(36).slice(2, 8)));
   return {
-    nodes: [el("div", { className: "seedbox" }, input, dice)],
+    className: "menu", nodes: [el("div", { className: "seedbox" }, input, dice)],
     input, show: (v) => { input.value = v || ""; },
   };
 }
@@ -162,7 +357,7 @@ function soundControl(item) {
                    ...(item.instrument && { [item.instrument]: instrument }) });
   });
   return {
-    nodes: [input], input,
+    className: "menu", nodes: [input], input,
     show(patch) {
       input.value = item.patches.includes(patch) ? `synth:${patch}`
         : `instrument:${item.instrument ? store.get(item.instrument) : ""}`;
@@ -175,7 +370,7 @@ function menuControl(item, commit) {
   const input = el("select", {}, ...options.map((value) =>
     el("option", { value, textContent: value.replaceAll("_", " ") })));
   input.addEventListener("change", () => commit(input.value));
-  return { nodes: [input], input, show: (v) => { input.value = String(v ?? ""); } };
+  return { className: "menu", nodes: [input], input, show: (v) => { input.value = String(v ?? ""); } };
 }
 
 function controlGroup(title, items, note) {

@@ -3,6 +3,11 @@ channel strip and playing. Declarative; the page renders it generically.
 
 `path` is a dot-path into live overrides. A `curve` above 1 gives a slider
 more room at the low end (times and frequencies).
+
+A setting should look like what it does. A `look` draws one as a small picture
+that turns like a knob (web/looks.js); settings that make a shape together are
+one item that names them all, such as an `envelope` (web/shapes.js). A plain
+knob is for what has no picture.
 """
 
 from __future__ import annotations
@@ -19,67 +24,96 @@ def _slider(path: str, label: str, lo: float, hi: float, step: float,
             "min": lo, "max": hi, "step": step, **more}
 
 
+def _shape(kind: str, label: str, **settings: dict) -> dict:
+    first = next(v for v in settings.values() if isinstance(v, dict) and "path" in v)
+    return {"type": kind, "label": label, "path": first["path"], **settings}
+
+
+def _eq(path: str, low: str, high: str) -> dict:
+    """An equalizer: `path` holds its bands, `low` and `high` its cuts in Hz."""
+    return {"path": path, "label": "Equalizer", "type": "eq",
+            "low": _slider(low, "Low cut", *_range(low), 1),
+            "high": _slider(high, "High cut", *_range(high), 1),
+            "bands": schema.EQ_MAX_BANDS,
+            "limits": {k: list(v[1:]) for k, v in schema.EQ_BAND.items()}}
+
+
+def _range(path: str) -> tuple[float, float]:
+    return (schema.STRIP[path.split(".")[-1]][1:] if ".strip." in path
+            else schema._CLAMPS[path])
+
+
 def _select(path: str, label: str, options: list[str]) -> dict:
     return {"path": path, "label": label, "type": "select", "options": options}
 
 
+PARTS = ["pad", "chords", "bass", "arp", "melody", "drums"]
+
+
+def _entries(focus: str | None = None) -> dict:
+    """The song's energy over time, and the level at which each part joins."""
+    return {**_shape("arrangement", "Arrangement" if not focus else "When it plays",
+                     energy=_slider("energy", "Energy", 0, 1, 0.01)),
+            "entries": [_slider(f"parts.{p}.activation", p, 0, 1, 0.01) for p in PARTS],
+            "focus": focus}
+
+
 SONG = [
-    {"group": "Vibe", "items": [
-        _slider("energy", "Energy", 0, 1, 0.05),
-        _slider("tension", "Tension", 0, 1, 0.05),
-        _slider("brightness", "Brightness", 0, 1, 0.05),
+    {"group": "Mood", "items": [
+        _shape("mood", "Energy and tension", energy=_slider("energy", "Energy", 0, 1, 0.01),
+               tension=_slider("tension", "Tension", 0, 1, 0.01)),
+        _slider("brightness", "Brightness", 0, 1, 0.01),
         _slider("duration", "Duration (s)", 10, 600, 5),
         {"path": "seed", "label": "Cue seed", "type": "seed"},
-    ]},
-    {"group": "Time", "items": [
-        _slider("swing", "Swing", 0.5, 0.75, 0.01),
-        _slider("tempo.min", "Tempo min", 40, 200, 1),
-        _slider("tempo.max", "Tempo max", 40, 200, 1),
         _select("energy_curve", "Form", ["arc", "arc_break", "flat", "rise", "fall"]),
+        _entries(),
     ]},
-    {"group": "Harmony", "items": [
-        _slider("harmony.bars_per_chord", "Bars per chord", 1, 4, 1),
+    {"group": "Time and harmony", "items": [
+        _shape("tempo", "Tempo", low=_slider("tempo.min", "from", 40, 200, 1),
+               high=_slider("tempo.max", "to", 40, 200, 1)),
+        _slider("swing", "Swing", 0.5, 0.75, 0.01, look="swing"),
+        _slider("harmony.bars_per_chord", "Bars per chord", 1, 4, 1, look="chords"),
+        _slider("harmony.contrast", "Contrast", 0, 1, 0.05),
         _slider("harmony.extensions", "Extensions", 0, 1, 0.05),
         _select("harmony.voicing", "Voicing", ["close", "open", "shell"]),
-        _slider("harmony.contrast", "Contrast", 0, 1, 0.05),
         {"path": "soundfont", "label": "Soundfont", "type": "soundfont"},
     ]},
     {"group": "Master", "items": [
-        _slider("fx.master.lowpass_hz", "Lowpass (Hz)", 800, 18000, 100),
-        _slider("fx.master.highpass_hz", "Highpass (Hz)", 20, 300, 5),
-        _slider("fx.master.reverb", "Reverb", 0, 1, 0.05),
-        _slider("fx.master.compress", "Compress", 0, 1, 0.05),
-        _slider("fx.master.saturation", "Saturation", 0, 1, 0.05),
-        _slider("fx.master.wow_flutter", "Wow / flutter", 0, 1, 0.05),
-        _slider("fx.master.pump", "Pump", 0, 1, 0.05),
-        _slider("mix.target_rms_db", "Loudness (dB)", -28, -10, 1),
+        _eq("fx.master.eq", "fx.master.highpass_hz", "fx.master.lowpass_hz"),
+        _slider("fx.master.reverb", "Reverb", 0, 1, 0.01, look="reverb", room=[45, 60, 0]),
+        _slider("fx.master.compress", "Compress", 0, 1, 0.01, look="compress"),
+        _slider("fx.master.saturation", "Saturation", 0, 1, 0.01, look="saturation"),
+        _slider("fx.master.pump", "Pump", 0, 1, 0.01, look="pump"),
+        _slider("fx.master.wow_flutter", "Wow / flutter", 0, 1, 0.01, look="wobble"),
+        _slider("parts.texture.gain", "Texture level", 0, 0.8, 0.01, look="grain"),
         _select("parts.texture.type", "Texture", ["none", "vinyl", "tape", "rain"]),
-        _slider("parts.texture.gain", "Texture gain", 0, 0.8, 0.02),
+        _slider("mix.target_rms_db", "Loudness (dB)", -28, -10, 0.5),
     ]},
 ]
 
 # part -> how it plays: its own controls, before those every part has
 _PLAYING = {
-    "pad": [],
-    "chords": [("select", "pattern", "Pattern",
-                ["sustained", "stabs", "pulse", "arpeggio", "strum"])],
-    "bass": [("select", "pattern", "Pattern",
-              ["root", "root_fifth", "pulse", "walk", "arp"])],
-    "arp": [("select", "pattern", "Pattern",
-             ["up", "down", "updown", "pedal", "skip", "random"]),
-            ("select", "rate", "Rate", ["8th", "16th"]),
-            ("slider", "span", "Span (semitones)", 5, 24, 1),
-            ("slider", "variation", "Variation", 0, 1, 0.05)],
-    "melody": [("slider", "density", "Density", 0.05, 1, 0.05),
-               ("slider", "rest", "Rest", 0, 0.9, 0.05),
-               ("slider", "variation", "Variation", 0, 1, 0.05),
-               ("slider", "motif_bars", "Motif length (bars)", 1, 4, 1),
-               ("slider", "range", "Range (semitones)", 5, 36, 1)],
-    "drums": [("select", "style", "Style", drums.STYLE_NAMES),
-              ("slider", "intensity", "Intensity", 0.05, 1, 0.05),
-              ("slider", "fills", "Fills", 0, 1, 0.05)],
+    "pad": lambda p: [],
+    "chords": lambda p: [_select(f"{p}.pattern", "Pattern", [
+        "sustained", "stabs", "pulse", "arpeggio", "strum"])],
+    "bass": lambda p: [_select(f"{p}.pattern", "Pattern", [
+        "root", "root_fifth", "pulse", "walk", "arp"])],
+    "arp": lambda p: [
+        _select(f"{p}.pattern", "Pattern", ["up", "down", "updown", "pedal", "skip", "random"]),
+        _select(f"{p}.rate", "Rate", ["8th", "16th"]),
+        _slider(f"{p}.variation", "Variation", 0, 1, 0.05)],
+    "melody": lambda p: [
+        _slider(f"{p}.density", "Density", 0.05, 1, 0.05, look="density"),
+        _slider(f"{p}.rest", "Rest", 0, 0.9, 0.05, look="rest"),
+        _slider(f"{p}.motif_bars", "Motif length (bars)", 1, 4, 1, look="motif"),
+        _slider(f"{p}.variation", "Variation", 0, 1, 0.05)],
+    "drums": lambda p: [
+        _select(f"{p}.style", "Style", drums.STYLE_NAMES),
+        _slider(f"{p}.intensity", "Intensity", 0.05, 1, 0.05),
+        _slider(f"{p}.fills", "Fills", 0, 1, 0.05, look="fills")],
 }
-PARTS = list(_PLAYING)
+# the setting for how far a part reaches, and whether that is to both sides
+_REACH = {"arp": ("span", 5, 24, False), "melody": ("range", 5, 36, True)}
 
 # Drums a kit is asked for, in the order a drummer would list them.
 _ROWS = ["kick", "kick_soft", "snare", "snare_soft", "clap", "rim", "hat_closed",
@@ -103,23 +137,30 @@ def _track(name: str, spec: dict) -> dict:
         knobs = _patch_knobs(base, about)
     else:  # none when the soundfont only stands in for a missing patch
         knobs = [] if part.get("aux_patch") else _soundfont_knobs(base)
+    volume = _slider(f"{base}.gain", "Volume", 0, 1.5, 0.01)
+    pan = _slider(f"{base}.strip.pan", "Pan", -1, 1, 0.02)
     track = {
         "name": name,
         "enabled": bool(part.get("enabled")),
         "sound": patch.stem if patch else (
             "GM kit" if name == "drums" else str(part.get("instrument", ""))),
         "source": _source(name, base),
-        "knobs": knobs,
-        "strip": [
-            _slider(f"{base}.gain", "Volume", 0, 1.5, 0.05),
-            _slider(f"{base}.reverb", "Reverb", 0, 1, 0.05),
-            _slider(f"{base}.strip.drive", "Drive", 0, 1, 0.01),
-            _slider(f"{base}.strip.low_cut_hz", "Low cut (Hz)", 0, 2000, 1, curve=3),
-            _slider(f"{base}.strip.high_cut_hz", "High cut (Hz)", 200, 20000, 1, curve=3),
-            _slider(f"{base}.strip.pan", "Pan", -1, 1, 0.05),
-            _slider(f"{base}.strip.width", "Width", 0, 2, 0.05),
-        ],
-        "playing": _playing(name, base),
+        "mix": [volume, pan],
+        "groups": {
+            "Sound": [_source(name, base), {"type": "waveform", "part": name},
+                      *(_pictured(knobs) if about else _pictured_soundfont(knobs))],
+            "Channel": [
+                _eq(f"{base}.strip.eq", f"{base}.strip.low_cut_hz",
+                    f"{base}.strip.high_cut_hz"),
+                volume,
+                _shape("stereo", "Stereo", pan=pan,
+                       width=_slider(f"{base}.strip.width", "Width", 0, 2, 0.02)),
+                _slider(f"{base}.reverb", "Reverb", 0, 1, 0.01, look="reverb",
+                        room=[70, 40, 50]),
+                _slider(f"{base}.strip.drive", "Drive", 0, 1, 0.01, look="drive"),
+            ],
+            "Playing": _playing(name, base),
+        },
     }
     if name == "drums":
         track["pattern"] = _pattern(part, spec, about)
@@ -147,22 +188,70 @@ def _patch_knobs(base: str, about: dict) -> list[dict]:
     return items
 
 
+def _pictured(knobs: list[dict]) -> list[dict]:
+    """A patch's knobs, those that belong in a picture together put in one,
+    going by their names (docs/AUX.md)."""
+    left = {k["path"].split(".")[-1]: k for k in knobs}
+    out = []
+
+    def take(kind: str, label: str, names: dict[str, str], optional=(), **more) -> None:
+        """Make a picture if all of `names` (role -> knob) are there."""
+        roles = {r: n for r, n in names.items() if r not in optional or n in left}
+        if len(roles) > 1 and all(n in left for n in roles.values()):
+            out.append({**_shape(kind, label, **{r: left.pop(n) for r, n in roles.items()}),
+                        **more})
+
+    take("filter", "Filter", {"cutoff": "brightness", "resonance": "resonance"})
+    take("envelope", "Envelope", {s: s for s in ("attack", "decay", "sustain", "release")})
+    take("fm", "Wave", {"harshness": "harshness", "ratio": "metal"})
+    take("echo", "Echo", {"mix": "echo", "repeats": "echo_repeats"})
+    for drum in [n.removesuffix("_length") for n in left if n.endswith("_length")]:
+        take("hit", drum.capitalize(),
+             {k: f"{drum}_{k}" for k in ("length", "pitch", "punch", "noise", "harshness", "click")},
+             optional=("pitch", "punch", "noise", "harshness", "click"))
+    levels = [n for n in left if n.endswith("_level")]
+    if len(levels) > 1:
+        out.append(_shape("faders", "Kit mix", **{
+            n: {**left.pop(n), "label": n.removesuffix("_level")} for n in levels}))
+    for name, knob in left.items():
+        if name == "harshness" and knob["max"] == 1:
+            knob["look"] = "harshness"
+        out.append(knob)
+    return out
+
+
+def _pictured_soundfont(knobs: list[dict]) -> list[dict]:
+    if not knobs:
+        return []
+    k = {k["path"].split(".")[-1]: k for k in knobs}
+    return [
+        {**_shape("filter", "Filter", cutoff=k["brightness"], resonance=k["resonance"]),
+         "relative": True},
+        _shape("envelope", "Envelope", attack=k["attack"], decay=k["decay"],
+               release=k["release"]),
+        _shape("pitch", "Pitch", vibrato=k["vibrato"], detune=k["detune"]),
+    ]
+
+
 def _soundfont_knobs(base: str) -> list[dict]:
     return [_slider(f"{base}.synth.{k.name}", k.name.capitalize(), k.min, k.max, 0.01,
                     default=k.default) for k in synth.KNOBS]
 
 
 def _playing(name: str, base: str) -> list[dict]:
-    items = []
-    for kind, key, label, *rest in _PLAYING[name]:
-        make = _select if kind == "select" else _slider
-        items.append(make(f"{base}.{key}", label, *rest))
+    items = _PLAYING[name](base)
     if name != "drums":
-        items.append(_slider(f"{base}.octave", "Octave", 0, 8, 1))
+        reach = _REACH.get(name)
+        octave = _slider(f"{base}.octave", "Octave", 0, 8, 1)
+        items.append({
+            **(_shape("register", "Register", octave=octave, reach=_slider(
+                f"{base}.{reach[0]}", "Range", reach[1], reach[2], 1)) if reach
+               else _shape("register", "Register", octave=octave)),
+            "part": name, "both_ways": bool(reach and reach[3])})
         items.append(_slider(f"{base}.velocity", "Velocity", 1, 127, 1))
     if name != "pad":
-        items.append(_slider(f"{base}.humanize", "Humanize", 0, 0.1, 0.005))
-    items.append(_slider(f"{base}.activation", "Enters at energy", 0, 1, 0.05))
+        items.append(_slider(f"{base}.humanize", "Humanize", 0, 0.1, 0.002, look="humanize"))
+    items.append(_entries(name))
     return items
 
 

@@ -131,6 +131,7 @@ class Take:
             "frames": self.frames,
             "block_frames": self.block_frames,
             "track_frames": Track.PIECE_S * SR,
+            "tracks_made": {name: t.key for name, t in self.tracks.items()},
             "solo": sorted(solo),
             "level": self.level,
         }

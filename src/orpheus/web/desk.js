@@ -38,12 +38,11 @@ const desk = {
     const { path } = track.source;
     const docSound = (part.aux_patch || "") === ((path in store.overrides
       ? store.overrides[path] : part.aux_patch) || "");
-    for (const knob of track.knobs) {
-      const own = docSound && part.synth?.[knob.path.split(".").pop()];
-      store.base[knob.path] = typeof own === "number" ? own : knob.default;
-    }
-    for (const item of [...track.strip, ...track.playing]) {
-      store.base[item.path] = getPath(docSpec, item.path) ?? "";
+    for (const s of Object.values(track.groups).flat().flatMap(settingsIn)) {
+      if (!s.path.startsWith("parts.")) continue; // the song's own, such as its energy
+      const own = getPath(docSpec, s.path);
+      if (!("default" in s)) store.base[s.path] = own ?? "";
+      else store.base[s.path] = docSound && typeof own === "number" ? own : s.default;
     }
     store.base[path] = part.aux_patch || "";
     if (track.source.instrument) store.base[track.source.instrument] = part.instrument;
@@ -74,11 +73,17 @@ const desk = {
       for (const t of this.tracks) this.refreshLane(t);
       this.onsolo();
     });
+    // volume and pan at hand, for mixing
+    const [volume, pan] = track.mix.map((item) => {
+      const small = knob({ ...item, label: `${name} ${item.label.toLowerCase()}` }, setting(item.path));
+      return register(el("div", { className: "mini", title: item.label }, small.node),
+                      item.path, [item.path], small.show);
+    });
     const head = el("div", { className: "lane-head", title: "open its sound" },
-                    title, mute, solo, sound);
+                    title, volume, pan, mute, solo, sound);
     // anywhere on it; the name is a button for the keyboard's sake
     head.addEventListener("click", (e) => {
-      if (!e.target.closest(".ms")) this.select(this.selected === name ? null : name);
+      if (!e.target.closest(".ms, .knob")) this.select(this.selected === name ? null : name);
     });
     const canvas = el("canvas");
     const lane = el("div", { className: "lane" }, canvas);
@@ -205,17 +210,15 @@ const desk = {
     editor.hidden = !track;
     if (!track) { this.shape = null; return; }
     // rebuilt only when it has different controls, so a dial keeps its focus
-    const shape = JSON.stringify([track.name, track.sound, track.knobs.map((k) => k.path)]);
+    const shape = JSON.stringify([track.name, track.sound, track.groups.Sound.length]);
     if (shape !== this.shape) {
       this.shape = shape;
       editor.style.setProperty("--part", color(track.name));
       editor.replaceChildren(
         el("h1", { textContent: track.name },
-          el("span", { className: "hint", textContent: "double-click a name to undo it" })),
+          el("span", { className: "hint", textContent: "drag a knob or picture any way (Shift: finely); double-click to undo" })),
         ...(track.pattern ? [pattern.element] : []),
-        controlGroup("Sound", [track.source, ...track.knobs]),
-        controlGroup("Channel", track.strip),
-        controlGroup("Playing", track.playing));
+        ...Object.entries(track.groups).map(([title, items]) => controlGroup(title, items)));
     }
     if (track.pattern) pattern.show(track.pattern);
   },

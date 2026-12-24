@@ -232,6 +232,12 @@ class Player {
     this.volumeNode = this.ctx.createGain();
     this.volumeNode.gain.value = this.volumeValue;
     this.volumeNode.connect(this.ctx.destination);
+    this.bus = this.ctx.createGain(); // everything, before the volume
+    this.bus.connect(this.volumeNode);
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 4096;
+    this.analyser.smoothingTimeConstant = 0;
+    this.bus.connect(this.analyser);
   }
 
   set volume(v) {
@@ -257,7 +263,7 @@ class Player {
   load(info, position = null) {
     this.init();
     if (this.wantsPlay) this.ctx.resume();
-    const deck = new Deck(this.ctx, this.volumeNode, this.curve, info);
+    const deck = new Deck(this.ctx, this.bus, this.curve, info);
     deck.loop = this.loop;
     this.next?.dispose();
     this.next = deck;

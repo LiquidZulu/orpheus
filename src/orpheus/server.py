@@ -9,6 +9,7 @@ Zero dependencies: stdlib http.server with a JSON API.
   GET  /api/events     ?take=: progress and loudness, as server-sent events
   GET  /api/notes      ?take=: what each part plays, in seconds
   GET  /api/block      ?take=&i=: a finished block, raw f32 stereo
+  GET  /api/track      ?take=&part=&i=: a piece of one part's track, likewise
   GET  /api/wav        ?take=: the finished song
 
 Only the take last rendered or played is worked on.
@@ -17,6 +18,7 @@ Only the take last rendered or played is worked on.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -64,20 +66,21 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/":
             return self._static("index.html", "text/html")
-        if path in ("/app.js", "/controls.js", "/desk.js", "/player.js", "/style.css"):
+        if re.fullmatch(r"/\w+\.(js|css)", path):
             ctype = "text/javascript" if path.endswith(".js") else "text/css"
             return self._static(path.lstrip("/"), ctype)
         if path == "/api/catalog":
             return self._catalog()
         if path.startswith("/api/resolve"):
             return self._resolve()
-        if path in ("/api/events", "/api/notes", "/api/block", "/api/wav"):
+        if path in ("/api/events", "/api/notes", "/api/block", "/api/track",
+                    "/api/wav"):
             take = takes.get(self._query().get("take", ""))
             if take is None:
                 return self.send_error(404)
             return {"/api/events": self._events, "/api/block": self._block,
                     "/api/notes": lambda t: _json_response(self, t.notes()),
-                    "/api/wav": self._wav}[path](take)
+                    "/api/track": self._track, "/api/wav": self._wav}[path](take)
         self.send_error(404)
 
     def _static(self, name: str, ctype: str):
@@ -154,6 +157,16 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             return self.send_error(410, "cache was cleared: render again")
         self._send(data, "application/octet-stream")
+
+    def _track(self, take: Take):
+        q = self._query()
+        track, i = take.tracks.get(q.get("part", "")), int(q.get("i", -1))
+        if track is None or not 0 <= i < len(track.pieces):
+            return self.send_error(404)
+        try:  # there or not, whichever take it was made for
+            self._send(track.pieces[i].target.read_bytes(), "application/octet-stream")
+        except FileNotFoundError:
+            self.send_error(404)
 
     def _wav(self, take: Take):
         if not take.done:

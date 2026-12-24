@@ -1,5 +1,5 @@
 /* orpheus studio: picking a cue, rendering it, history and saving. Plain JS,
- * no dependencies; loads after player.js, controls.js and desk.js. */
+ * no dependencies; loads after the other scripts. */
 "use strict";
 
 let catalog = null;
@@ -63,7 +63,7 @@ async function selectCue(video, cue, { autorender = true } = {}) {
   state.docSpec = data.spec;
   store.base = {};
   for (const { items } of catalog.controls) {
-    for (const { path } of items) {
+    for (const { path } of items.flatMap(settingsIn)) {
       store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
     }
   }
@@ -87,7 +87,7 @@ function showUnsaved() {
   $("#save-btn").textContent = n ? `Save to doc (${n})` : "Save to doc";
 }
 
-store.onchange = (paths = []) => {
+store.onchange = (paths = [], live = false) => {
   for (const path of paths) {
     // another synth has other knobs: drop what was set on the old one
     const [, part] = path.match(/^(parts\.\w+)\.aux_patch$/) || [];
@@ -100,12 +100,26 @@ store.onchange = (paths = []) => {
   desk.tracks.forEach((t) => desk.refreshLane(t));
   showUnsaved();
   if (!$("#auto-render").checked) return;
+  if (live) return renderWhileDragging();
+  clearTimeout(state.dragTimer);
+  state.dragTimer = null;
   clearTimeout(state.pendingTimer);
-  state.pendingTimer = setTimeout(render, 100);
+  state.pendingTimer = setTimeout(render, 60);
 };
 
+/* Let a drag be heard as it goes: one render after another, each given the
+ * time to take over, rather than one per step that all replace each other. */
+function renderWhileDragging() {
+  if (state.dragTimer) return; // one is on its way, and takes what is set then
+  state.dragTimer = setTimeout(() => {
+    state.dragTimer = null;
+    if (player.next && player.wantsPlay) renderWhileDragging();
+    else render({ live: true });
+  }, 40);
+}
+
 /* -------------------------------------------------------------- render */
-async function render() {
+async function render({ live = false } = {}) {
   if (!state.video || !state.cue) return;
   clearTimeout(state.pendingTimer);
   const seq = ++state.renderSeq;
@@ -123,9 +137,11 @@ async function render() {
     });
     if (seq !== state.renderSeq) return; // superseded by a newer render
     if (player.finished) { player.finished = false; player.wantsPlay = true; }
-    player.load(take, fresh ? 0 : null);
+    // letting go of a knob asks for what is playing already
+    if (take.take !== player.shown?.info.take) player.load(take, fresh ? 0 : null);
+    else showPlayer();
     showTake(take, song);
-    pushHistory(take);
+    if (!live) pushHistory(take);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
   }
@@ -144,7 +160,7 @@ async function showTake(take, song) {
                  : `progression: ${take.progression.join(" → ")}`)
     + "\nnotes: " + Object.entries(take.stems).map(([n, s]) => `${n} ${s.notes}`).join(", ");
   const sections = take.sections.map((s) => ({
-    start: s.start_bar * barS, length: s.bars * barS,
+    start: s.start_bar * barS, length: s.bars * barS, mult: s.mult,
     name: s.name + (s.letter ? ` ${s.letter}` : ""),
   }));
   try {
@@ -179,6 +195,7 @@ function describeChange([path, value]) {
   const [, part, rest] = path.match(/^parts\.(\w+)\.(?:synth\.|strip\.)?(\w+)$/)
     || [null, "", path.split(".").pop()];
   if (rest === "grid") return value ? "drums drawn" : "drum style";
+  if (rest === "eq") return `${part || "master"} eq`;
   if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
   if (rest === "aux_patch") return value ? `${part} ${value}` : "";
   if (rest === "instrument") return `${part} ${value.replaceAll("_", " ")}`;
@@ -287,6 +304,7 @@ function followPlayhead() {
     lane.setAttribute("aria-valuemax", Math.round(deck.duration));
     lane.setAttribute("aria-valuenow", Math.round(at));
     lane.setAttribute("aria-valuetext", clock(at));
+    drawPictures();
     pattern.follow(player.sounding ? at : null, desk.bpm);
   }
   requestAnimationFrame(followPlayhead);
@@ -334,7 +352,7 @@ function setUpPlayer() {
   };
   desk.onloop = setLoop;
   $("#unloop").addEventListener("click", () => setLoop(null));
-  desk.onsolo = render;
+  desk.onsolo = () => render();
   const timeline = $("#timeline");
   desk.makeScrubber(timeline);
   timeline.addEventListener("keydown", (e) => {
@@ -396,14 +414,14 @@ async function boot() {
     selectCue(vSel.value, cSel.value).catch(fail);
   });
   cSel.addEventListener("change", () => selectCue(vSel.value, cSel.value).catch(fail));
-  $("#render-btn").addEventListener("click", render);
+  $("#render-btn").addEventListener("click", () => render());
   $("#save-btn").addEventListener("click", save);
   $("#reset-btn").addEventListener("click", () => {
     store.overrides = {};
     desk.show(desk.tracks, state.docSpec);
     store.onchange();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setLoop(null); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dragging) setLoop(null); });
   // Space plays and pauses wherever the focus is, before a menu or button can
   // take it for itself. (They still have Enter.) Only a seed may contain one.
   const isSpace = (e) => e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey
