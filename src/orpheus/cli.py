@@ -11,9 +11,9 @@ from . import paths, schema
 
 
 def cmd_render(args) -> int:
-    from . import pipeline
-    pipeline.render_video(args.video, cue_id=args.cue,
-                          out_dir=Path(args.out) if args.out else None)
+    from .render import render_video
+    render_video(args.video, cue_id=args.cue,
+                 out_dir=Path(args.out) if args.out else None)
     return 0
 
 

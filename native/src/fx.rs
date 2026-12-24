@@ -8,9 +8,8 @@
 //! Dreampoint.
 
 use std::f64::consts::{LN_10, PI};
-use std::thread;
 
-use crate::{mem, par, SR};
+use crate::SR;
 
 pub type Frame = [i32; 2];
 
@@ -23,8 +22,8 @@ fn round(x: f64) -> i32 {
 }
 
 /// A 32-bit sample rounded to `width` bytes.
-#[inline(always)]
-pub fn to_width(s: i32, width: usize) -> i32 {
+#[cfg(test)]
+fn to_width(s: i32, width: usize) -> i32 {
     let drop = 32 - 8 * width as u32;
     if drop == 0 {
         return s;
@@ -77,21 +76,13 @@ impl Delay {
 }
 
 pub fn reverb(data: &mut [Frame], p: &Reverb) {
-    let (left, right) = thread::scope(|s| {
-        let input = &*data;
-        let left = s.spawn(|| wet(input, p, 0));
-        let right = wet(input, p, 1);
-        (left.join().unwrap(), right)
-    });
-    par::chunks_mut(data, CHUNK, |i, chunk| {
-        let at = i * CHUNK;
-        for ((x, l), r) in chunk.iter_mut().zip(&left[at..]).zip(&right[at..]) {
-            for (s, w) in x.iter_mut().zip([l, r]) {
-                let dry = *s as f32 / FULL_SCALE as f32;
-                *s = round((dry + 0.5 * w) as f64 * FULL_SCALE);
-            }
+    let (left, right) = (wet(data, p, 0), wet(data, p, 1));
+    for ((x, l), r) in data.iter_mut().zip(&left).zip(&right) {
+        for (s, w) in x.iter_mut().zip([l, r]) {
+            let dry = *s as f32 / FULL_SCALE as f32;
+            *s = round((dry + 0.5 * w) as f64 * FULL_SCALE);
         }
-    });
+    }
 }
 
 /// One output channel's reverberation: the sum of both inputs' filter banks.
@@ -112,7 +103,7 @@ fn wet(input: &[Frame], p: &Reverb, side: isize) -> Vec<f32> {
     let mut allpasses: [Delay; 4] =
         std::array::from_fn(|i| Delay::new((ALLPASSES[i] as isize + spread(i)) as usize));
 
-    let mut out = mem::huge(vec![0.0f32; input.len()]);
+    let mut out = vec![0.0f32; input.len()];
     let mut dry = [[0.0f32; 2]; STEP];
     let mut sum = [[0.0f32; 2]; STEP];
     let mut at = 0;
@@ -278,41 +269,24 @@ const THRESHOLD_DB: f64 = -25.0;
 /// Where sox starts the flat part: the first point (-70) less two knees.
 const FLOOR_DB: f64 = -82.0;
 
-const CHUNK: usize = 1 << 14;
-
 /// sox `compand 0.02,0.20 6:-70,-70,-25,-25,0,-drop`: one level follower for
 /// both channels, and gain reduction above the threshold with a soft knee.
-pub fn compand(data: &mut [Frame], drop_db: f64) {
+/// `unity` is the sample value that counts as 0 dB.
+pub fn compand(data: &mut [Frame], drop_db: f64, unity: f64) {
     if drop_db <= 0.0 {
         return; // a straight line: unity gain
     }
     let curve = Curve::new(drop_db);
     let rate = |seconds: f64| 1.0 - (-1.0 / (SR as f64 * seconds)).exp();
     let (attack, decay) = (rate(ATTACK_S), rate(DECAY_S));
-    let follow = |v: f64, f: Frame| {
-        let peak = f[0].unsigned_abs().max(f[1].unsigned_abs()) as f64 / FULL_SCALE;
-        let delta = peak - v;
-        v + delta * if delta > 0.0 { attack } else { decay }
-    };
-    // The follower is serial but cheap: run it once for its value at each
-    // chunk's start, then do the costly log/exp per sample in parallel.
     let mut level = 1.0;
-    let starts: Vec<f64> = data
-        .chunks(CHUNK)
-        .map(|chunk| {
-            let start = level;
-            level = chunk.iter().fold(level, |v, f| follow(v, *f));
-            start
-        })
-        .collect();
-    par::chunks_mut(data, CHUNK, |i, chunk| {
-        let mut level = starts[i];
-        for f in chunk {
-            level = follow(level, *f);
-            let gain = curve.gain(level);
-            *f = f.map(|s| (s as f64 * gain) as i32);
-        }
-    });
+    for f in data {
+        let peak = f[0].unsigned_abs().max(f[1].unsigned_abs()) as f64 / unity;
+        let delta = peak - level;
+        level += delta * if delta > 0.0 { attack } else { decay };
+        let gain = curve.gain(level);
+        *f = f.map(|s| (s as f64 * gain) as i32);
+    }
 }
 
 /// The transfer curve in natural logs: flat, quadratic knee, straight line.
@@ -434,7 +408,7 @@ mod tests {
     #[test]
     fn compand_matches_sox() {
         let mut x = bursts();
-        compand(&mut x, 2.8);
+        compand(&mut x, 2.8, FULL_SCALE);
         assert_eq!(hash(&x), 0xfe1efe87345f5f54);
     }
 
@@ -443,7 +417,7 @@ mod tests {
         let mut x = bursts();
         filter(&mut x, Biquad::highpass(35.0), Some(Biquad::lowpass(9000.0)));
         reverb(&mut x, &glue());
-        compand(&mut x, 2.8);
+        compand(&mut x, 2.8, FULL_SCALE);
         assert_eq!(hash(&x), 0x57476e308e5658e2);
     }
 }

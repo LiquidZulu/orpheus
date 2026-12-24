@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import paths
@@ -16,6 +17,8 @@ from .synth import run_tool
 
 _build_lock = threading.Lock()
 _ready: Path | None = None
+
+BLOCK_THREADS = 3  # blocks already run side by side
 
 
 def _binary() -> Path:
@@ -51,24 +54,46 @@ def _build() -> Path:
     return binary
 
 
-def finish_stem(raw: Path, out: Path, reverb: float,
-                match: Path | None = None) -> None:
-    """Raw synth output -> cached stem: reverb, then for aux stems the gain
-    that matches the loudness of `match`."""
-    cmd = [_binary(), "stem", raw, out, f"reverb={reverb!r}"]
-    if match is not None:
-        cmd.append(f"match={match}")
-    run_tool(cmd, "stem processing")
+WINDOW_S = 0.5  # of `levels` (native/src/levels.rs)
 
 
-def mix(out: Path, stems: list[tuple[Path, float, bool]],
-        texture: tuple[Path, float] | None, **params: float) -> None:
-    """Stems (wav, gain, pumped) -> finished cue. `params` are the numeric
-    fields of `Mix` in native/src/mix.rs."""
-    cmd = [_binary(), "mix", f"out={out}"]
-    cmd += [f"{k}={float(v)!r}" for k, v in params.items()]
-    cmd += [f"stem={float(gain)!r}:{int(pumped)}:{wav}" for wav, gain, pumped in stems]
+@dataclass(frozen=True)
+class Stem:
+    """One stem as `block` reads it: a whole wav, or sections with their
+    first frames."""
+    trim: float
+    gain: float
+    reverb: float
+    pumped: bool
+    whole: Path | None = None
+    sections: list[tuple[int, Path]] = field(default_factory=list)
+
+
+def levels(audio: Path, start: int = 0) -> tuple[int, list[float]]:
+    """The mean square of every half second of a stem, or of a section that
+    starts at frame `start`; and which half second of the song is first."""
+    first, *values = run_tool([_binary(), "levels", audio, f"start={start}"],
+                              "measuring loudness").split()
+    return int(first), [float(v) for v in values]
+
+
+def block(out: Path, stems: list[Stem], texture: tuple[Path, float] | None,
+          **params: float) -> None:
+    """Mix and master one stretch of a song. `params` are the numeric fields
+    of `Block` in native/src/block.rs."""
+    cmd = [_binary(), "block", f"out={out}", f"threads={BLOCK_THREADS}"]
+    cmd += [f"{k}={v!r}" for k, v in params.items()]
+    for s in stems:
+        cmd.append(f"stem={s.trim!r}:{float(s.gain)!r}:{float(s.reverb)!r}:"
+                   f"{int(s.pumped)}:{s.whole or ''}")
+        cmd += [f"section={start}:{path}" for start, path in s.sections]
     if texture is not None:
-        path, level = texture
-        cmd.append(f"texture={float(level)!r}:{path}")
-    run_tool(cmd, "mixdown")
+        path, gain = texture
+        cmd.append(f"texture={gain!r}:{path}")
+    run_tool(cmd, "mixing")
+
+
+def export(out: Path, blocks: list[Path], gain: float, level: float) -> None:
+    """Finished blocks to a 24-bit wav."""
+    run_tool([_binary(), "export", f"out={out}", f"gain={gain!r}", f"level={level!r}",
+              *(f"in={b}" for b in blocks)], "export")

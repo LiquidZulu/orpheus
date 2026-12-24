@@ -1,21 +1,25 @@
-//! orpheus-dsp: the audio kernel behind `orpheus render` and the studio.
+//! orpheus-dsp: everything orpheus does to samples, one small job per run.
 //!
-//!   orpheus-dsp stem <in.wav> <out.wav> [reverb=0.3] [match=reference.wav]
-//!   orpheus-dsp mix out=<wav> duration=<s> bpm=<n> [stem=<gain>:<pumped>:<wav>]... [...]
+//!   orpheus-dsp levels <stem.wav|section.f32> [start=<frame>]
+//!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...]
+//!                     [stem=<trim>:<gain>:<reverb>:<pumped>:<wav>
+//!                      | stem=<trim>:<gain>:<reverb>:<pumped>: section=<start>:<f32>...]...
+//!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
 //!
-//! Python composes and decides; this does everything that touches samples.
-//! Identical arguments and files give byte-identical output, whatever the
-//! number of cores.
+//! Python composes and decides what to run (src/orpheus/takes.py). The same
+//! arguments and files give the same bytes, on any number of cores.
 
+mod block;
 mod fx;
-mod mem;
-mod mix;
+mod levels;
 mod par;
-mod stem;
+mod raw;
 mod wav;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use block::{Block, Source, Stem};
 
 /// The only sample rate in the project (constants.SR on the Python side).
 pub const SR: usize = 44100;
@@ -36,21 +40,37 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<()> {
     match args {
-        [cmd, input, output, options @ ..] if cmd == "stem" => {
-            let mut reverb = 0.0;
-            let mut reference = None;
+        [cmd, input, options @ ..] if cmd == "levels" => {
+            let mut start = 0;
             for (key, value) in pairs(options)? {
                 match key {
-                    "reverb" => reverb = number(key, value)?,
-                    "match" => reference = Some(Path::new(value)),
-                    _ => return Err(format!("stem: unknown option '{key}'").into()),
+                    "start" => start = value.parse()?,
+                    _ => return Err(unknown(key)),
                 }
             }
-            stem::run(Path::new(input), Path::new(output), reverb, reference)
+            levels::run(Path::new(input), start)
         }
-        [cmd, options @ ..] if cmd == "mix" => mix::run(&mix_options(options)?),
-        _ => Err("usage: orpheus-dsp stem|mix ... (see native/src/main.rs)".into()),
+        [cmd, options @ ..] if cmd == "block" => block::run(&block_options(options)?),
+        [cmd, options @ ..] if cmd == "export" => {
+            let (mut out, mut blocks) = (PathBuf::new(), Vec::new());
+            let (mut gain, mut level) = (1.0, 1.0);
+            for (key, value) in pairs(options)? {
+                match key {
+                    "out" => out = value.into(),
+                    "in" => blocks.push(PathBuf::from(value)),
+                    "gain" => gain = number(key, value)?,
+                    "level" => level = number(key, value)?,
+                    _ => return Err(unknown(key)),
+                }
+            }
+            block::export(&out, &blocks, gain, level)
+        }
+        _ => Err("usage: orpheus-dsp levels|block|export ... (see native/src/main.rs)".into()),
     }
+}
+
+fn unknown(key: &str) -> Error {
+    format!("unknown option '{key}'").into()
 }
 
 fn pairs(args: &[String]) -> Result<Vec<(&str, &str)>> {
@@ -66,64 +86,79 @@ fn number(key: &str, value: &str) -> Result<f64> {
     }
 }
 
-fn mix_options(args: &[String]) -> Result<mix::Mix> {
-    let mut m = mix::Mix {
+fn stem(value: &str) -> Result<Stem> {
+    let parts: Vec<&str> = value.splitn(5, ':').collect();
+    let [trim, gain, reverb, pumped, path] = parts[..] else {
+        return Err(format!("stem: expected trim:gain:reverb:pumped:path, got '{value}'").into());
+    };
+    Ok(Stem {
+        trim: number("stem", trim)?,
+        gain: number("stem", gain)?,
+        reverb: number("stem", reverb)?,
+        pumped: pumped == "1",
+        source: match path {
+            "" => Source::Sections(Vec::new()),
+            path => Source::Whole(path.into()),
+        },
+    })
+}
+
+fn block_options(args: &[String]) -> Result<Block> {
+    let mut b = Block {
         out: PathBuf::new(),
+        start: 0,
+        frames: 0,
+        end: 0,
+        total: 0,
         stems: Vec::new(),
-        duration: 0.0,
+        texture: None,
         bpm: 0.0,
         pump: 0.0,
-        texture: None,
         saturation: 0.0,
         wow_flutter: 0.0,
         highpass_hz: 35.0,
         lowpass_hz: 16000.0,
         reverb: 0.0,
         compress: 0.0,
-        target_rms_db: -17.0,
-        master_gain: 0.9,
+        threads: 1,
     };
     for (key, value) in pairs(args)? {
         match key {
-            "out" => m.out = value.into(),
-            "stem" => {
-                let mut parts = value.splitn(3, ':');
-                let (Some(gain), Some(pumped), Some(path)) =
-                    (parts.next(), parts.next(), parts.next())
-                else {
-                    return Err(format!("stem: expected gain:pumped:path, got '{value}'").into());
-                };
-                m.stems.push(mix::Stem {
-                    path: path.into(),
-                    gain: number(key, gain)?,
-                    pumped: pumped == "1",
-                });
+            "out" => b.out = value.into(),
+            "start" => b.start = value.parse()?,
+            "frames" => b.frames = value.parse()?,
+            "end" => b.end = value.parse()?,
+            "total" => b.total = value.parse()?,
+            "threads" => b.threads = value.parse()?,
+            "stem" => b.stems.push(stem(value)?),
+            "section" => {
+                let (start, path) = value.split_once(':').ok_or("section: expected start:path")?;
+                match b.stems.last_mut().map(|s| &mut s.source) {
+                    Some(Source::Sections(list)) => list.push((start.parse()?, path.into())),
+                    _ => return Err("section: must follow a stem without a path".into()),
+                }
             }
             "texture" => {
-                let (level, path) = value.split_once(':').ok_or("texture: expected level:path")?;
-                m.texture = Some((path.into(), number(key, level)?));
+                let (gain, path) = value.split_once(':').ok_or("texture: expected gain:path")?;
+                b.texture = Some((path.into(), number(key, gain)?));
             }
             _ => {
-                let v = number(key, value)?;
                 *match key {
-                    "duration" => &mut m.duration,
-                    "bpm" => &mut m.bpm,
-                    "pump" => &mut m.pump,
-                    "saturation" => &mut m.saturation,
-                    "wow_flutter" => &mut m.wow_flutter,
-                    "highpass_hz" => &mut m.highpass_hz,
-                    "lowpass_hz" => &mut m.lowpass_hz,
-                    "reverb" => &mut m.reverb,
-                    "compress" => &mut m.compress,
-                    "target_rms_db" => &mut m.target_rms_db,
-                    "master_gain" => &mut m.master_gain,
-                    _ => return Err(format!("mix: unknown option '{key}'").into()),
-                } = v;
+                    "bpm" => &mut b.bpm,
+                    "pump" => &mut b.pump,
+                    "saturation" => &mut b.saturation,
+                    "wow_flutter" => &mut b.wow_flutter,
+                    "highpass_hz" => &mut b.highpass_hz,
+                    "lowpass_hz" => &mut b.lowpass_hz,
+                    "reverb" => &mut b.reverb,
+                    "compress" => &mut b.compress,
+                    _ => return Err(unknown(key)),
+                } = number(key, value)?;
             }
         }
     }
-    if m.out.as_os_str().is_empty() || m.duration <= 0.0 || m.bpm <= 0.0 {
-        return Err("mix: out, duration and bpm are required".into());
+    if b.out.as_os_str().is_empty() || b.frames == 0 || b.total <= b.end || b.bpm <= 0.0 {
+        return Err("block: out, frames, end, total and bpm are required".into());
     }
-    Ok(m)
+    Ok(b)
 }

@@ -2,33 +2,27 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
-import threading
 from pathlib import Path
 
 from . import paths
 from .constants import SR
 
-# Stems and cues render concurrently; this keeps it to one process per core.
-_slots = threading.Semaphore(os.cpu_count() or 4)
-
-
 class RenderError(RuntimeError):
     pass
 
 
-def run_tool(cmd: list, what: str, env: dict | None = None) -> None:
+def run_tool(cmd: list, what: str) -> str:
+    """Run a renderer; returns its stdout."""
     cmd = [str(c) for c in cmd]
-    with _slots:
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=600, env=env)
-        except subprocess.TimeoutExpired as e:
-            raise RenderError(f"{what} timed out: {' '.join(cmd)}") from e
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired as e:
+        raise RenderError(f"{what} timed out: {' '.join(cmd)}") from e
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip()[-800:]
         raise RenderError(f"{what} failed (exit {proc.returncode}):\n{tail}")
+    return proc.stdout
 
 
 def render_midi(midi_path: Path, sf2: Path, out_wav: Path,

@@ -1,19 +1,21 @@
 //! PCM WAV files, read and written a block at a time from any thread.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::{Result, SR};
 
 const HEADER: u64 = 44;
+/// Bytes per frame written: 24-bit stereo.
+const FRAME: usize = 6;
 
 pub struct Reader {
     file: File,
     start: u64,
     channels: usize,
     /// Bytes per sample: 2, 3 or 4.
-    pub width: usize,
+    width: usize,
     pub frames: usize,
 }
 
@@ -112,60 +114,44 @@ fn le24(b: &[u8], i: usize) -> i32 {
     i32::from_le_bytes([0, b[i], b[i + 1], b[i + 2]])
 }
 
-/// Writes stereo PCM to a temporary file that takes its final name only in
-/// `finish`, so a cache never holds a half-written render.
+/// Writes 24-bit stereo PCM, a block at a time from any thread.
 pub struct Writer {
     file: File,
-    tmp: PathBuf,
-    path: PathBuf,
-    width: usize,
 }
 
 impl Writer {
-    pub fn create(path: &Path, width: usize, frames: usize) -> Result<Writer> {
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.part", std::process::id()));
-        let tmp = PathBuf::from(tmp);
-        let file = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        let block = 2 * width;
-        let data = u32::try_from(frames * block).map_err(|_| "too long for a WAV file")?;
+    pub fn create(path: &Path, frames: usize) -> Result<Writer> {
+        let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = u32::try_from(frames * FRAME).map_err(|_| "too long for a WAV file")?;
         let mut h = Vec::with_capacity(HEADER as usize);
         h.extend(b"RIFF");
         h.extend((36 + data).to_le_bytes());
         h.extend(b"WAVEfmt ");
         h.extend(16u32.to_le_bytes());
-        h.extend(1u16.to_le_bytes());
+        h.extend(1u16.to_le_bytes()); // PCM
         h.extend(2u16.to_le_bytes());
         h.extend((SR as u32).to_le_bytes());
-        h.extend(((SR * block) as u32).to_le_bytes());
-        h.extend((block as u16).to_le_bytes());
-        h.extend((8 * width as u16).to_le_bytes());
+        h.extend(((SR * FRAME) as u32).to_le_bytes());
+        h.extend((FRAME as u16).to_le_bytes());
+        h.extend(24u16.to_le_bytes());
         h.extend(b"data");
         h.extend(data.to_le_bytes());
         file.write_all_at(&h, 0)?;
-        Ok(Writer { file, tmp, path: path.to_owned(), width })
+        Ok(Writer { file })
     }
 
-    /// Write frames at `at`; each sample is an integer of the file's width.
-    pub fn write(&self, at: usize, frames: impl ExactSizeIterator<Item = [i32; 2]>) -> Result<()> {
-        let w = self.width;
-        let mut bytes = vec![0u8; frames.len() * 2 * w];
-        for (b, [l, r]) in bytes.chunks_exact_mut(2 * w).zip(frames) {
-            b[..w].copy_from_slice(&l.to_le_bytes()[..w]);
-            b[w..].copy_from_slice(&r.to_le_bytes()[..w]);
+    pub fn write(&self, at: usize, frames: impl ExactSizeIterator<Item = [f32; 2]>) -> Result<()> {
+        let mut bytes = vec![0u8; frames.len() * FRAME];
+        for (b, [l, r]) in bytes.chunks_exact_mut(FRAME).zip(frames) {
+            b[..3].copy_from_slice(&to_24(l).to_le_bytes()[..3]);
+            b[3..].copy_from_slice(&to_24(r).to_le_bytes()[..3]);
         }
-        self.file.write_all_at(&bytes, HEADER + (at * 2 * w) as u64)?;
-        Ok(())
-    }
-
-    pub fn finish(self) -> Result<()> {
-        fs::rename(&self.tmp, &self.path)?;
+        self.file.write_all_at(&bytes, HEADER + (at * FRAME) as u64)?;
         Ok(())
     }
 }
 
-/// A float in [-1, 1] as a 24-bit integer, truncating (as numpy's astype).
 #[inline(always)]
-pub fn float_to_24(x: f32) -> i32 {
-    (x.clamp(-1.0, 1.0) * 8_388_607.0) as i32
+fn to_24(x: f32) -> i32 {
+    (x.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32
 }
