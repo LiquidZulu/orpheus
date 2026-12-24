@@ -17,6 +17,12 @@ def cmd_render(args) -> int:
     return 0
 
 
+def cmd_aux_build(args) -> int:
+    from .aux_build import aux_build
+    aux_build(args.checkout)
+    return 0
+
+
 def cmd_serve(args) -> int:
     from . import server
     server.serve(port=args.port)
@@ -237,6 +243,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="start the dial-tweaking web UI")
     s.add_argument("-p", "--port", type=int, default=7700)
     s.set_defaults(fn=cmd_serve)
+
+    x = sub.add_parser("aux-build",
+                       help="rebuild the aux renderer after updating auxlang")
+    x.add_argument("checkout", nargs="?",
+                   help="path to the auxlang repo (remembered after the first time)")
+    x.set_defaults(fn=cmd_aux_build)
 
     c = sub.add_parser("check", help="validate genre/video docs")
     c.add_argument("files", nargs="+")

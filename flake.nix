@@ -69,6 +69,7 @@
           (orpheus "catalog" "list" "list genres, videos and soundfonts")
           (orpheus "render" "render" "<video> [--cue id] [-o dir] -> build/<video>/")
           (orpheus "serve" "serve" "[-p 7700] studio UI at http://localhost:7700")
+          (orpheus "aux-build" "aux-build" "rebuild the aux renderer after updating auxlang")
           (orpheus "check" "check" "<files...> validate genre/video docs")
           (orpheus "new" "new" "genre|video <name> scaffold a doc")
           (orpheus "prompt" "prompt" "genre|video LLM authoring prompt (| wl-copy)")
