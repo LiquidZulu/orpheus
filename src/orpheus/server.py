@@ -2,10 +2,12 @@
 
 Zero dependencies: stdlib http.server with a JSON API.
 
-  POST /api/render     {video, cue, overrides, playhead...} -> a take (takes.py),
-                       at once; its blocks render from the playhead outward
+  POST /api/render     {video, cue, overrides, playhead..., chunk, solo} -> a
+                       take (takes.py) and its tracks (desk.py), at once; its
+                       blocks render from the playhead outward
   POST /api/playhead   {take, playhead, back, forward}: render from here instead
   GET  /api/events     ?take=: progress and loudness, as server-sent events
+  GET  /api/notes      ?take=: what each part plays, in seconds
   GET  /api/block      ?take=&i=: a finished block, raw f32 stereo
   GET  /api/wav        ?take=: the finished song
 
@@ -18,94 +20,19 @@ import json
 import shutil
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import backends, cache, gm, kernel, paths, schema
-from .composer.drums import STYLE_NAMES
+from . import backends, cache, desk, gm, kernel, paths, schema
 from .render import safe_name
 from .scheduler import Scheduler
-from .takes import Take
+from .takes import CHUNK_LIMITS, CHUNK_S, Take
 
 scheduler = Scheduler()
 takes: dict[str, Take] = {}  # by id, for as long as the studio runs
-latest: dict[tuple[str, str], Take] = {}  # by video and cue
-
-# Declarative dial layout; the UI renders this generically. `path` is a
-# dot-path into live overrides ("" level = cue macro).
-CONTROLS = [
-    {"group": "Vibe", "items": [
-        {"path": "energy", "label": "Energy", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "tension", "label": "Tension", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "brightness", "label": "Brightness", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "duration", "label": "Duration (s)", "type": "slider", "min": 10, "max": 600, "step": 5},
-        {"path": "seed", "label": "Cue seed", "type": "seed"},
-    ]},
-    {"group": "Groove", "items": [
-        {"path": "swing", "label": "Swing", "type": "slider", "min": 0.5, "max": 0.75, "step": 0.01},
-        {"path": "parts.drums.style", "label": "Drum style", "type": "select", "options": STYLE_NAMES},
-        {"path": "parts.drums.intensity", "label": "Drum intensity", "type": "slider", "min": 0.05, "max": 1, "step": 0.05},
-        {"path": "parts.drums.fills", "label": "Fills", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "tempo.min", "label": "Tempo min", "type": "slider", "min": 40, "max": 200, "step": 1},
-        {"path": "tempo.max", "label": "Tempo max", "type": "slider", "min": 40, "max": 200, "step": 1},
-    ]},
-    {"group": "Harmony", "items": [
-        {"path": "harmony.bars_per_chord", "label": "Bars per chord", "type": "slider", "min": 1, "max": 4, "step": 1},
-        {"path": "harmony.extensions", "label": "Extensions", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "harmony.voicing", "label": "Voicing", "type": "select", "options": ["close", "open", "shell"]},
-        {"path": "harmony.contrast", "label": "Contrast", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "energy_curve", "label": "Form", "type": "select", "options": ["arc", "arc_break", "flat", "rise", "fall"]},
-    ]},
-    {"group": "Melody", "items": [
-        {"path": "parts.melody.enabled", "label": "Melody on", "type": "toggle"},
-        {"path": "parts.melody.instrument", "label": "Instrument", "type": "instrument"},
-        {"path": "parts.melody.density", "label": "Density", "type": "slider", "min": 0.05, "max": 1, "step": 0.05},
-        {"path": "parts.melody.rest", "label": "Rest", "type": "slider", "min": 0, "max": 0.9, "step": 0.05},
-        {"path": "parts.melody.variation", "label": "Variation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "parts.melody.octave", "label": "Octave", "type": "slider", "min": 3, "max": 7, "step": 1},
-    ]},
-    {"group": "Instruments", "items": [
-        {"path": "soundfont", "label": "Soundfont", "type": "soundfont"},
-        {"path": "parts.chords.instrument", "label": "Chords", "type": "instrument"},
-        {"path": "parts.chords.pattern", "label": "Chord pattern", "type": "select",
-         "options": ["sustained", "stabs", "pulse", "arpeggio", "strum"]},
-        {"path": "parts.pad.instrument", "label": "Pad", "type": "instrument"},
-        {"path": "parts.bass.instrument", "label": "Bass", "type": "instrument"},
-        {"path": "parts.bass.pattern", "label": "Bass pattern", "type": "select",
-         "options": ["root", "root_fifth", "pulse", "walk", "arp"]},
-        {"path": "parts.arp.enabled", "label": "Arp on", "type": "toggle"},
-        {"path": "parts.arp.instrument", "label": "Arp", "type": "instrument"},
-        {"path": "parts.arp.pattern", "label": "Arp pattern", "type": "select",
-         "options": ["up", "down", "updown", "pedal", "skip", "random"]},
-        {"path": "parts.arp.variation", "label": "Arp variation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-    ]},
-    {"group": "Mix", "items": [
-        {"path": "parts.pad.enabled", "label": "Pad on", "type": "toggle"},
-        {"path": "parts.pad.gain", "label": "Pad", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.chords.enabled", "label": "Chords on", "type": "toggle"},
-        {"path": "parts.chords.gain", "label": "Chords", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.bass.enabled", "label": "Bass on", "type": "toggle"},
-        {"path": "parts.bass.gain", "label": "Bass", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.melody.gain", "label": "Melody", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.arp.gain", "label": "Arp", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.drums.enabled", "label": "Drums on", "type": "toggle"},
-        {"path": "parts.drums.gain", "label": "Drums", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "mix.target_rms_db", "label": "Loudness (dB RMS)", "type": "slider", "min": -28, "max": -10, "step": 1},
-    ]},
-    {"group": "Color", "items": [
-        {"path": "fx.master.lowpass_hz", "label": "Lowpass (Hz)", "type": "slider", "min": 800, "max": 18000, "step": 100},
-        {"path": "fx.master.highpass_hz", "label": "Highpass (Hz)", "type": "slider", "min": 20, "max": 300, "step": 5},
-        {"path": "fx.master.reverb", "label": "Reverb", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.compress", "label": "Compress", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.saturation", "label": "Saturation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.wow_flutter", "label": "Wow / flutter", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.pump", "label": "Pump", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "parts.texture.type", "label": "Texture", "type": "select",
-         "options": ["none", "vinyl", "tape", "rain"]},
-        {"path": "parts.texture.gain", "label": "Texture gain", "type": "slider", "min": 0, "max": 0.8, "step": 0.02},
-    ]},
-]
+latest: dict[tuple[str, str], Take] = {}  # whole ones, by video and cue
 
 MACRO_KEYS = {"energy", "tension", "brightness", "duration", "seed", "genre"}
 
@@ -137,18 +64,19 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/":
             return self._static("index.html", "text/html")
-        if path in ("/app.js", "/player.js", "/style.css"):
+        if path in ("/app.js", "/controls.js", "/desk.js", "/player.js", "/style.css"):
             ctype = "text/javascript" if path.endswith(".js") else "text/css"
             return self._static(path.lstrip("/"), ctype)
         if path == "/api/catalog":
             return self._catalog()
         if path.startswith("/api/resolve"):
             return self._resolve()
-        if path in ("/api/events", "/api/block", "/api/wav"):
+        if path in ("/api/events", "/api/notes", "/api/block", "/api/wav"):
             take = takes.get(self._query().get("take", ""))
             if take is None:
                 return self.send_error(404)
             return {"/api/events": self._events, "/api/block": self._block,
+                    "/api/notes": lambda t: _json_response(self, t.notes()),
                     "/api/wav": self._wav}[path](take)
         self.send_error(404)
 
@@ -174,9 +102,9 @@ class Handler(BaseHTTPRequestHandler):
         _json_response(self, {
             "videos": videos,
             "genres": genres,
-            "controls": CONTROLS,
+            "controls": desk.SONG,
+            "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
             "instruments": gm.PROGRAM_NAMES,
-            "drum_styles": STYLE_NAMES,
             "soundfonts": sorted(paths.soundfonts().keys()),
         })
 
@@ -189,10 +117,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             video = schema.load_video(q["video"])
             spec, cue, warnings = schema.resolve_cue(video, q["cue"])
+            tracks = desk.tracks(spec)
         except Exception as e:
             return _json_response(self, {"error": str(e)}, 400)
         _json_response(self, {
             "spec": _strip_private(spec), "cue": cue, "warnings": warnings,
+            "tracks": tracks,
         })
 
     def _events(self, take: Take):
@@ -210,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(f"data: {json.dumps(state)}\n\n".encode())
                 if take.done or error:
                     return
+                time.sleep(0.08)  # with small blocks, many finish at once
                 seen = scheduler.wait(seen, timeout=10)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -274,13 +205,17 @@ class Handler(BaseHTTPRequestHandler):
             video = schema.load_video(payload["video"])
             overrides = payload.get("overrides") or {}
             song = (payload["video"], payload["cue"])
+            solo = frozenset(payload.get("solo") or ())
             take = Take(scheduler, video, payload["cue"], overrides,
-                        like=latest.get(song))
+                        like=latest.get(song), solo=solo,
+                        chunk_s=float(payload.get("chunk") or CHUNK_S))
             if take.id in takes and not takes[take.id].error():
                 take = takes[take.id]
-            takes[take.id] = latest[song] = take
+            takes[take.id] = take
+            if not solo:
+                latest[song] = take
             self._work_on(take, payload)
-            _json_response(self, take.info)
+            _json_response(self, {**take.info, "tracks": desk.tracks(take.spec)})
         except Exception as e:
             _json_response(self, {"error": str(e)}, 500)
 

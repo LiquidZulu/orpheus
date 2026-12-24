@@ -1,13 +1,14 @@
-/* orpheus studio frontend — plain JS, no dependencies */
+/* orpheus studio: picking a cue, rendering it, history and saving. Plain JS,
+ * no dependencies; loads after player.js, controls.js and desk.js. */
 "use strict";
 
-const $ = (s) => document.querySelector(s);
+let catalog = null;
 const state = {
-  catalog: null,
   video: null,
   cue: null,
-  base: {},        // dot-path -> value from the resolved doc (dial defaults)
-  overrides: {},   // dot-path -> value the user changed
+  docSpec: null,   // the cue as the docs have it
+  song: null,      // what the player last loaded: "video/cue"
+  chunk: 2,
   history: [],
   renderSeq: 0,
   pendingTimer: null,
@@ -26,207 +27,85 @@ function getPath(obj, dotted) {
 
 function nestedOverrides() {
   const out = {};
-  for (const [path, value] of Object.entries(state.overrides)) {
+  for (const [path, value] of Object.entries(store.overrides)) {
     if (MACROS.has(path)) { out[path] = value; continue; }
     const parts = path.split(".");
     let node = out;
-    for (let i = 0; i < parts.length - 1; i++) {
-      node = node[parts[i]] = node[parts[i]] || {};
-    }
-    node[parts[parts.length - 1]] = value;
+    for (const part of parts.slice(0, -1)) node = node[part] ??= {};
+    node[parts.at(-1)] = value;
   }
   return out;
 }
 
 function setStatus(text, cls = "") {
-  const el = $("#status");
-  el.textContent = text;
-  el.className = cls;
+  $("#status").textContent = text;
+  $("#status").className = cls;
 }
 
-async function api(path, opts) {
-  const res = await fetch(path, opts);
+async function api(path, body) {
+  const res = await fetch(path, body && {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
   const data = await res.json();
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
 }
 
-/* ---------------------------------------------------------- controls UI */
-function buildControls() {
-  const root = $("#controls");
-  root.innerHTML = "";
-  for (const group of state.catalog.controls) {
-    const g = document.createElement("div");
-    g.className = "group";
-    g.innerHTML = `<h2>${group.group}</h2><div class="rows"></div>`;
-    const rows = g.querySelector(".rows");
-    for (const item of group.items) rows.appendChild(buildControl(item));
-    root.appendChild(g);
-  }
-  refreshControls();
-}
-
-function buildControl(item) {
-  const wrap = document.createElement("div");
-  wrap.className = "ctl";
-  wrap.dataset.path = item.path;
-  const label = document.createElement("label");
-  label.textContent = item.label;
-  label.title = item.path;
-  wrap.appendChild(label);
-
-  const commit = (value) => {
-    const base = state.base[item.path];
-    if (value === base || (typeof value === "number" && Math.abs(value - base) < 1e-9)) {
-      delete state.overrides[item.path];
-    } else {
-      state.overrides[item.path] = value;
-    }
-    refreshControls();
-    scheduleRender();
-  };
-
-  if (item.type === "slider") {
-    const input = document.createElement("input");
-    input.type = "range";
-    input.min = item.min; input.max = item.max; input.step = item.step;
-    const val = document.createElement("span");
-    val.className = "val";
-    input.addEventListener("input", () => { val.textContent = fmt(+input.value); });
-    input.addEventListener("change", () => commit(+input.value));
-    // marker above the track showing the doc's (initial) value
-    const track = document.createElement("div");
-    track.className = "slider-wrap";
-    const mark = document.createElement("div");
-    mark.className = "base-mark";
-    track.appendChild(mark);
-    track.appendChild(input);
-    wrap.appendChild(track);
-    wrap.appendChild(val);
-  } else if (item.type === "toggle") {
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.addEventListener("change", () => commit(input.checked));
-    wrap.appendChild(input);
-    wrap.appendChild(document.createElement("span"));
-  } else if (item.type === "seed") {
-    const box = document.createElement("div");
-    box.className = "seedbox";
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "(default)";
-    input.addEventListener("change", () => commit(input.value));
-    const dice = document.createElement("button");
-    dice.textContent = "🎲";
-    dice.title = "reroll this cue";
-    dice.addEventListener("click", () => {
-      input.value = Math.random().toString(36).slice(2, 8);
-      commit(input.value);
-    });
-    box.appendChild(input); box.appendChild(dice);
-    wrap.appendChild(box);
-    wrap.appendChild(document.createElement("span"));
-  } else { // select / instrument / soundfont
-    const select = document.createElement("select");
-    const options =
-      item.type === "instrument" ? state.catalog.instruments :
-      item.type === "soundfont" ? state.catalog.soundfonts :
-      item.options;
-    for (const opt of options) {
-      const o = document.createElement("option");
-      o.value = o.textContent = opt;
-      select.appendChild(o);
-    }
-    select.addEventListener("change", () => commit(select.value));
-    wrap.appendChild(select);
-    wrap.appendChild(document.createElement("span"));
-  }
-  return wrap;
-}
-
-function fmt(v) {
-  if (typeof v !== "number") return String(v);
-  return Math.abs(v) >= 100 ? v.toFixed(0) : (Math.round(v * 100) / 100).toString();
-}
-
-function refreshControls() {
-  for (const wrap of document.querySelectorAll(".ctl")) {
-    const path = wrap.dataset.path;
-    const value = path in state.overrides ? state.overrides[path] : state.base[path];
-    wrap.classList.toggle("changed", path in state.overrides);
-    const input = wrap.querySelector("input[type=range]");
-    const check = wrap.querySelector("input[type=checkbox]");
-    const text = wrap.querySelector("input[type=text]");
-    const select = wrap.querySelector("select");
-    const val = wrap.querySelector(".val");
-    if (input && value !== undefined) { input.value = value; if (val) val.textContent = fmt(value); }
-    const mark = wrap.querySelector(".base-mark");
-    if (mark) {
-      const base = state.base[path];
-      const lo = +input.min, hi = +input.max;
-      if (typeof base === "number" && hi > lo) {
-        const frac = Math.min(1, Math.max(0, (base - lo) / (hi - lo)));
-        // thumb is 14px wide, so its centre travels from 7px to (width - 7px)
-        mark.style.left = `calc(7px + (100% - 14px) * ${frac})`;
-        mark.title = `doc value: ${fmt(base)}`;
-        mark.hidden = false;
-      } else {
-        mark.hidden = true;
-      }
-    }
-    if (check) check.checked = !!value;
-    if (text) text.value = value || "";
-    if (select && value !== undefined) select.value = String(value);
-  }
-  $("#save-btn").disabled = Object.keys(state.overrides).length === 0;
-}
-
 /* --------------------------------------------------------- cue handling */
-function fillSelect(el, items, selected) {
-  el.innerHTML = "";
-  for (const it of items) {
-    const o = document.createElement("option");
-    o.value = o.textContent = it;
-    el.appendChild(o);
-  }
-  if (selected && items.includes(selected)) el.value = selected;
-}
-
 async function selectCue(video, cue, { autorender = true } = {}) {
-  state.video = video;
-  state.cue = cue;
-  state.overrides = {};
+  Object.assign(state, { video, cue });
+  store.overrides = {};
+  desk.solo = new Set();
   const data = await api(`/api/resolve?video=${encodeURIComponent(video)}&cue=${encodeURIComponent(cue)}`);
-  state.base = {};
-  for (const group of state.catalog.controls) {
-    for (const item of group.items) {
-      state.base[item.path] = MACROS.has(item.path)
-        ? data.cue[item.path]
-        : getPath(data.spec, item.path);
+  if (state.video !== video || state.cue !== cue) return; // picked another meanwhile
+  state.docSpec = data.spec;
+  store.base = {};
+  for (const { items } of catalog.controls) {
+    for (const { path } of items) {
+      store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
     }
   }
   const c = data.cue;
   $("#track-info").textContent =
     `${video} / ${cue} — ${c.genre}, ${c.duration}s` + (c.notes ? ` — ${c.notes}` : "");
   showWarnings(data.warnings);
-  refreshControls();
+  desk.show(data.tracks, state.docSpec);
+  showUnsaved();
   if (autorender && $("#auto-render").checked) render();
 }
 
 function showWarnings(warnings) {
-  $("#warnings").textContent = (warnings && warnings.length)
+  $("#warnings").textContent = warnings?.length
     ? "doc warnings:\n" + warnings.map((w) => "• " + w).join("\n") : "";
 }
 
-/* -------------------------------------------------------------- render */
-function scheduleRender() {
+function showUnsaved() {
+  const n = Object.keys(store.overrides).length;
+  $("#save-btn").disabled = $("#reset-btn").disabled = !n;
+  $("#save-btn").textContent = n ? `Save to doc (${n})` : "Save to doc";
+}
+
+store.onchange = (path) => {
+  // another synth has other knobs: drop what was set on the old one
+  const synth = path?.match(/^(parts\.\w+)\.(aux_patch|instrument)$/);
+  if (synth && path.endsWith("aux_patch")) {
+    for (const p of Object.keys(store.overrides)) {
+      if (p.startsWith(`${synth[1]}.synth.`)) delete store.overrides[p];
+    }
+  }
+  if (path?.endsWith(".enabled")) desk.tracks.forEach((t) => desk.refreshLane(t));
+  showUnsaved();
   if (!$("#auto-render").checked) return;
   clearTimeout(state.pendingTimer);
   state.pendingTimer = setTimeout(render, 100);
-}
+};
 
+/* -------------------------------------------------------------- render */
 async function render() {
   if (!state.video || !state.cue) return;
+  clearTimeout(state.pendingTimer);
   const seq = ++state.renderSeq;
   setStatus("rendering…", "busy");
   state.renderStart = performance.now();
@@ -235,23 +114,97 @@ async function render() {
   const fresh = song !== state.song;
   try {
     const take = await api("/api/render", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        video: state.video, cue: state.cue, overrides: nestedOverrides(),
-        playhead: fresh ? 0 : player.position, ...player.ratio,
-      }),
+      video: state.video, cue: state.cue, overrides: nestedOverrides(),
+      solo: [...desk.solo], chunk: state.chunk,
+      playhead: fresh ? 0 : player.position, ...player.ratio,
     });
     if (seq !== state.renderSeq) return; // superseded by a newer render
-    state.song = song;
     if (player.finished) { player.finished = false; player.wantsPlay = true; }
     player.load(take, fresh ? 0 : null);
-    showManifest(take);
+    showTake(take, song);
     pushHistory(take);
-    showWarnings(take.warnings);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
   }
+}
+
+/* Everything on screen that belongs to a take. */
+async function showTake(take, song) {
+  state.song = song;
+  state.take = take.take;
+  showWarnings(take.warnings);
+  desk.show(take.tracks, state.docSpec);
+  const barS = 4 * 60 / take.bpm;
+  $("#meta").textContent =
+    `${take.bpm} bpm · ${take.key} · ${take.bars} bars\n`
+    + (take.form ? Object.entries(take.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n")
+                 : `progression: ${take.progression.join(" → ")}`)
+    + "\nnotes: " + Object.entries(take.stems).map(([n, s]) => `${n} ${s.notes}`).join(", ");
+  const sections = take.sections.map((s) => ({
+    start: s.start_bar * barS, length: s.bars * barS,
+    name: s.name + (s.letter ? ` ${s.letter}` : ""),
+  }));
+  try {
+    const notes = await api(`/api/notes?take=${take.take}`);
+    if (state.take !== take.take) return;
+    desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm });
+    drawTimeline();
+  } catch (e) {
+    setStatus("error: " + e.message, "err");
+  }
+}
+
+/* ------------------------------------------------------------- history */
+function pushHistory(take) {
+  const diff = Object.entries(store.overrides).map(describeChange);
+  if (desk.solo.size) diff.unshift(`solo ${[...desk.solo].join(" + ")}`);
+  state.history = state.history.filter((h) => h.take.take !== take.take);
+  state.history.unshift({
+    take, song: state.song, video: state.video, cue: state.cue,
+    base: { ...store.base }, overrides: { ...store.overrides }, solo: [...desk.solo],
+    label: `${state.cue}: ${diff.join(", ") || "as in the doc"}`,
+  });
+  state.history = state.history.slice(0, 15);
+  showHistory(state.history[0]);
+}
+
+function describeChange([path, value]) {
+  const [, part, rest] = path.match(/^parts\.(\w+)\.(?:synth\.|strip\.)?(\w+)$/)
+    || [null, "", path.split(".").pop()];
+  if (rest === "grid") return value ? "drums drawn" : "drum style";
+  if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
+  if (rest === "aux_patch") return `${part} ${value || "soundfont"}`;
+  return `${part} ${rest.replaceAll("_", " ")} ${fmt(value)}`.trim();
+}
+
+function showHistory(active) {
+  $("#history").replaceChildren(...state.history.map((h) => {
+    const button = el("button", { textContent: h.label });
+    if (h === active) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => recall(h));
+    return el("li", {}, button);
+  }));
+}
+
+/* Back to an earlier take: its sound, and the dials that made it. */
+async function recall(h) {
+  clearTimeout(state.pendingTimer);
+  state.renderSeq++; // a render still being planned must not take over
+  if (h.video !== state.video || h.cue !== state.cue) {
+    $("#video-select").value = h.video;
+    fillSelect($("#cue-select"), cuesOf(h.video), h.cue);
+    await selectCue(h.video, h.cue, { autorender: false });
+  }
+  const samePlace = h.song === state.song;
+  // relative to the doc as it is now: it may have been saved since
+  const values = { ...h.base, ...h.overrides };
+  store.overrides = Object.fromEntries(Object.entries(values).filter(([path, v]) =>
+    (path in h.overrides || path in store.base) && !same(v, store.base[path])));
+  desk.solo = new Set(h.solo);
+  showUnsaved();
+  showTake(h.take, h.song);
+  showHistory(h);
+  player.recall(h.take, samePlace ? null : 0);
 }
 
 /* -------------------------------------------------------------- player */
@@ -276,187 +229,161 @@ function showPlayer() {
       + (player.waiting ? " — waiting for the playhead" : "");
   const link = $("#download");
   link.hidden = !deck.done;
+  link.textContent = deck.info.solo.length ? "download this part" : "download WAV";
   link.href = `/api/wav?take=${deck.info.take}`;
   if (deck.done && state.renderStart) {
-    const secs = ((performance.now() - state.renderStart) / 1000).toFixed(1);
+    setStatus(`done in ${((performance.now() - state.renderStart) / 1000).toFixed(1)}s`);
     state.renderStart = null;
-    setStatus(`done in ${secs}s`);
   }
   drawTimeline();
 }
 
+const TIMELINE = { empty: "#1c2330", partial: "#3b4a5c", ready: "#3f7f73" };
+
 function drawTimeline() {
-  const deck = player.shown;
-  const canvas = $("#timeline canvas");
-  const [w, h] = [canvas.clientWidth, canvas.clientHeight];
-  const scale = window.devicePixelRatio || 1;
-  if (canvas.width !== Math.round(w * scale)) canvas.width = Math.round(w * scale);
-  if (canvas.height !== Math.round(h * scale)) canvas.height = Math.round(h * scale);
-  const g = canvas.getContext("2d");
-  g.setTransform(scale, 0, 0, scale, 0, 0);
-  g.fillStyle = COLORS.empty;
+  const { g, w, h } = sized($("#timeline canvas"));
+  g.fillStyle = TIMELINE.empty;
   g.fillRect(0, 0, w, h);
+  const deck = player.shown;
   if (!deck) return;
   const x = (seconds) => seconds / deck.duration * w;
+  const gap = w / deck.count > 4 ? 1 : 0;
   deck.progress.forEach((p, i) => {
     const left = x(i * deck.blockS);
-    const width = x(Math.min((i + 1) * deck.blockS, deck.duration)) - left;
-    g.fillStyle = p === 1 ? COLORS.ready : COLORS.partial;
-    const tall = p * h; // a block fills up as its stems finish
-    g.fillRect(left, h - tall, Math.max(1, width - 1), tall);
+    const right = x(Math.min((i + 1) * deck.blockS, deck.duration));
+    g.fillStyle = p === 1 ? TIMELINE.ready : TIMELINE.partial;
+    const tall = p * h; // a chunk fills up as its stems finish
+    g.fillRect(left, h - tall, right - left - gap, tall);
   });
-  const at = x(Math.min(player.position, deck.duration));
-  g.fillStyle = COLORS.playhead;
-  g.fillRect(Math.min(at, w - 2), 0, 2, h);
-  $("#time").textContent = `${clock(player.position)} / ${clock(deck.duration)}`;
-  const slider = $("#timeline");
-  slider.setAttribute("aria-valuemin", 0);
-  slider.setAttribute("aria-valuemax", Math.round(deck.duration));
-  slider.setAttribute("aria-valuenow", Math.round(player.position));
-  slider.setAttribute("aria-valuetext", clock(player.position));
+  g.font = "11px ui-monospace, monospace";
+  g.textBaseline = "middle";
+  for (const s of desk.sections) {
+    g.fillStyle = "#0e1116";
+    g.fillRect(x(s.start), 0, 1, h);
+    g.fillStyle = "#e6ecf5";
+    if (g.measureText(s.name).width + 8 < x(s.length)) g.fillText(s.name, x(s.start) + 5, h / 2);
+  }
 }
 
-const COLORS = { empty: "#1c2330", partial: "#3b4a5c", ready: "#5fb3a1", playhead: "#e8a33d" };
+/* The moving parts, every frame. */
+function followPlayhead() {
+  const deck = player.shown;
+  const line = $("#playhead");
+  line.hidden = !deck;
+  if (deck) {
+    const at = Math.min(player.position, deck.duration);
+    const lane = $("#timeline");
+    line.style.left = `${lane.offsetLeft + at / deck.duration * lane.clientWidth}px`;
+    $("#time").textContent = `${clock(at)} / ${clock(deck.duration)}`;
+    lane.setAttribute("aria-valuemax", Math.round(deck.duration));
+    lane.setAttribute("aria-valuenow", Math.round(at));
+    lane.setAttribute("aria-valuetext", clock(at));
+    pattern.follow(player.sounding ? at : null, desk.bpm);
+  }
+  requestAnimationFrame(followPlayhead);
+}
+
+/* A number the browser remembers. */
+function remembered(selector, key, fallback, apply) {
+  const input = $(selector);
+  const set = () => {
+    const v = Math.min(+input.max || Infinity, Math.max(+input.min, +input.value || 0));
+    input.value = v;
+    localStorage.setItem(key, v);
+    apply(v);
+  };
+  input.value = localStorage.getItem(key) ?? fallback;
+  set();
+  input.addEventListener(input.type === "range" ? "input" : "change", set);
+}
 
 function setUpPlayer() {
   $("#play-btn").addEventListener("click", () => player.toggle());
-
+  const seek = (share) => player.shown && player.seek(share * player.shown.duration);
+  desk.onseek = seek;
+  desk.onsolo = render;
   const timeline = $("#timeline");
-  const seekTo = (e) => {
-    const deck = player.shown;
-    if (!deck) return;
-    const box = timeline.getBoundingClientRect();
-    player.seek((e.clientX - box.left) / box.width * deck.duration);
-  };
-  timeline.addEventListener("pointerdown", seekTo);
+  timeline.addEventListener("pointerdown", (e) => desk.seekTo(e, timeline));
   timeline.addEventListener("keydown", (e) => {
     const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
     if (step) { e.preventDefault(); player.seek(player.position + step); }
   });
-
-  const volume = $("#volume");
-  volume.value = localStorage.getItem("volume") ?? 1;
-  const setVolume = () => {
-    player.volume = volume.value ** 2; // even steps to the ear
-    localStorage.setItem("volume", volume.value);
-  };
-  volume.addEventListener("input", setVolume);
-  setVolume();
-
-  for (const side of ["back", "forward"]) {
-    const input = $(`#ratio-${side}`);
-    input.value = localStorage.getItem(`ratio-${side}`) ?? player.ratio[side];
-    const set = () => {
-      player.ratio[side] = Math.max(0, +input.value || 0);
-      localStorage.setItem(`ratio-${side}`, player.ratio[side]);
-    };
-    input.addEventListener("change", set);
-    set();
-  }
-
-  const frame = () => { drawTimeline(); requestAnimationFrame(frame); };
-  requestAnimationFrame(frame);
-}
-
-function showManifest(m) {
-  const stems = Object.entries(m.stems)
-    .map(([n, s]) => `${n}(${s.notes})`).join(" ");
-  $("#meta").textContent =
-    `${m.bpm} bpm · ${m.key} · ${m.bars} bars\n` +
-    (m.form ? Object.entries(m.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n") + "\n"
-            : `progression: ${m.progression.join(" → ")}\n`) +
-    `stems: ${stems}\n` +
-    `sections: ${m.sections.map((s) => `${s.name}${s.letter ? "(" + s.letter + ")" : ""}×${s.bars / 4}`).join(" ")}`;
-}
-
-function pushHistory(m) {
-  const diff = Object.entries(state.overrides)
-    .map(([k, v]) => `${k.split(".").pop()}=${fmt(v)}`).join(" ") || "doc values";
-  state.history = state.history.filter((h) => h.take.take !== m.take);
-  state.history.unshift({
-    take: m, song: state.song, label: `${m.bpm}bpm ${m.key} — ${diff}`,
+  remembered("#volume", "volume", 1, (v) => { player.volume = v ** 2; }); // even steps to the ear
+  remembered("#ratio-back", "ratio-back", 1, (v) => { player.ratio.back = v; });
+  remembered("#ratio-forward", "ratio-forward", 2, (v) => { player.ratio.forward = v; });
+  const { min, max } = catalog.chunk;
+  Object.assign($("#chunk"), { min, max });
+  remembered("#chunk", "chunk", catalog.chunk.default, (v) => {
+    if (v === state.chunk) return;
+    state.chunk = v;
+    if (state.song) render();
   });
-  state.history = state.history.slice(0, 10);
-  const ol = $("#history");
-  ol.innerHTML = "";
-  state.history.forEach((h, i) => {
-    const li = document.createElement("li");
-    li.textContent = h.label;
-    li.classList.toggle("active", i === 0);
-    li.addEventListener("click", () => {
-      state.renderSeq++; // a render still being planned must not take over
-      const same = h.song === state.song;
-      state.song = h.song;
-      showManifest(h.take);
-      player.recall(h.take, same ? null : 0);
-      ol.querySelectorAll("li").forEach((x) => x.classList.remove("active"));
-      li.classList.add("active");
-    });
-    ol.appendChild(li);
-  });
+  new ResizeObserver(() => { desk.drawLanes(); drawTimeline(); }).observe($("#arrangement"));
+  requestAnimationFrame(followPlayhead);
 }
 
 /* ---------------------------------------------------------------- save */
 async function save() {
   try {
     const res = await api("/api/save", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        video: state.video, cue: state.cue, overrides: nestedOverrides(),
-      }),
+      video: state.video, cue: state.cue, overrides: nestedOverrides(),
     });
-    setStatus("saved to " + res.path.split("/").pop());
+    const { solo } = desk;
     await selectCue(state.video, state.cue, { autorender: false });
+    desk.solo = solo;
+    desk.tracks.forEach((t) => desk.refreshLane(t));
+    setStatus("saved to " + res.path.split("/").pop());
   } catch (e) {
     setStatus("save failed: " + e.message, "err");
   }
 }
 
 /* ---------------------------------------------------------------- boot */
+function fillSelect(select, items, selected) {
+  select.replaceChildren(...items.map((it) => el("option", { value: it, textContent: it })));
+  if (selected && items.includes(selected)) select.value = selected;
+}
+
+const cuesOf = (video) => (catalog.videos[video].cues || []).map((c) => c.id);
+
 async function boot() {
   try {
-    state.catalog = await api("/api/catalog");
+    catalog = await api("/api/catalog");
   } catch (e) {
     setStatus("failed to load catalog: " + e.message, "err");
     return;
   }
-  const videos = Object.keys(state.catalog.videos);
+  const fail = (e) => setStatus("error: " + e.message, "err");
+  const videos = Object.keys(catalog.videos);
   const vSel = $("#video-select");
   const cSel = $("#cue-select");
   fillSelect(vSel, videos);
-
-  const cuesOf = (v) =>
-    (state.catalog.videos[v].cues || []).map((c) => c.id);
-
   vSel.addEventListener("change", () => {
     fillSelect(cSel, cuesOf(vSel.value));
-    selectCue(vSel.value, cSel.value);
+    selectCue(vSel.value, cSel.value).catch(fail);
   });
-  cSel.addEventListener("change", () => selectCue(vSel.value, cSel.value));
+  cSel.addEventListener("change", () => selectCue(vSel.value, cSel.value).catch(fail));
   $("#render-btn").addEventListener("click", render);
   $("#save-btn").addEventListener("click", save);
   $("#reset-btn").addEventListener("click", () => {
-    state.overrides = {};
-    refreshControls();
-    scheduleRender();
+    store.overrides = {};
+    desk.show(desk.tracks, state.docSpec);
+    store.onchange();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT" && e.target.tagName !== "BUTTON") {
-      e.preventDefault();
-      player.toggle();
-    }
+    const typing = e.target.matches("input:not([type=range]):not([type=checkbox]), select, button, summary");
+    if (e.code === "Space" && !typing) { e.preventDefault(); player.toggle(); }
   });
 
+  $("#controls").append(...catalog.controls.map((g) => controlGroup(g.group, g.items)));
   setUpPlayer();
-  buildControls();
-  if (videos.length) {
-    fillSelect(cSel, cuesOf(videos[0]));
-    if (cSel.value) await selectCue(videos[0], cSel.value, { autorender: false });
-    setStatus("ready — hit Render");
-  } else {
+  if (!videos.length) {
     setStatus("no video docs found — create one with: orpheus new video my-video", "err");
+    return;
   }
+  fillSelect(cSel, cuesOf(videos[0]));
+  if (cSel.value) await selectCue(videos[0], cSel.value, { autorender: false }).catch(fail);
+  setStatus("ready — hit Render");
 }
 
 boot();

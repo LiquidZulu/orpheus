@@ -20,7 +20,7 @@ import struct
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import backends, cache, kernel, paths, schema
+from . import backends, cache, kernel, paths, schema, synth
 from .composer import compose
 from .constants import SR
 from .hashing import digest
@@ -50,6 +50,7 @@ class Take:
         these parts, as loud as they are in the whole song."""
         self._scheduler = scheduler
         spec, cue, warnings = schema.resolve_cue(video, cue_id, live_overrides)
+        self.spec = spec
         video_seed = str(video.get("seed", video.get("title", "")))
         comp = compose(spec, cue, video_seed)
         sf2 = paths.resolve_soundfont(str(spec.get("soundfont", "generaluser")))
@@ -65,7 +66,9 @@ class Take:
         for stem in comp.stems:
             part = spec["parts"].get(stem.name, {})
             patch = _patch_for(stem.name, part, warnings)
-            knobs = part.get("synth") or {}
+            # meant for the patch, so not for the soundfont standing in for it
+            knobs = {} if part.get("aux_patch") and not patch else part["synth"]
+            _check_knobs(stem.name, knobs, patch, warnings)
             gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, sf2,
                         {} if patch else knobs)
             self._stems.append(
@@ -242,6 +245,12 @@ class Take:
             return None
         return sum(self._energies.values()) / expected
 
+    def notes(self) -> dict[str, list[list[float]]]:
+        """Each part's notes as [start, length, pitch, velocity], in seconds."""
+        return {s.stem.name: [[round(on / SR, 3), round((off - on) / SR, 3), pitch, vel]
+                              for on, off, pitch, vel in s.notes]
+                for s in self._stems}
+
     def folders(self) -> list[Path]:
         """Everything in the cache this take is made of."""
         return [paths.cache_dir() / "blocks" / self.blocks_key,
@@ -292,6 +301,16 @@ def spread(start: int, count: int, back: float, forward: float) -> Iterator[int]
         else:
             yield behind
             behind, owed_behind = behind - 1, owed_behind + 1
+
+
+def _check_knobs(name: str, knobs: dict, patch: Path | None,
+                 warnings: list[str]) -> None:
+    known = ([p["name"] for p in backends.describe_patch(patch)["params"]] if patch
+             else [k.name for k in synth.KNOBS])
+    for knob in knobs:
+        if knob not in known:
+            warnings.append(f"parts.{name}.synth: {patch.stem if patch else 'a soundfont'}"
+                            f" has no '{knob}' (it has {', '.join(known) or 'no knobs'})")
 
 
 def _strip(part: dict) -> dict[str, float]:

@@ -9,52 +9,64 @@
 <body>
 <header>
   <div class="brand">⟡ orpheus</div>
-  <select id="video-select" title="video doc"></select>
-  <select id="cue-select" title="cue"></select>
+  <select id="video-select" title="video doc" aria-label="Video"></select>
+  <select id="cue-select" title="cue" aria-label="Cue"></select>
   <button id="render-btn" class="primary">Render</button>
   <label class="auto"><input type="checkbox" id="auto-render" checked> auto</label>
-  <button id="reset-btn" title="discard unsaved dial changes">Reset dials</button>
-  <button id="save-btn" title="write dial changes into the video doc">Save to doc</button>
-  <span id="status"></span>
+  <button id="reset-btn" title="discard unsaved changes">Reset</button>
+  <button id="save-btn" title="write your changes into the video doc">Save to doc</button>
+  <span id="status" role="status"></span>
 </header>
 
 <main>
-  <section id="player-pane">
-    <div id="now-playing">
-      <div id="track-info">pick a cue, hit render</div>
-      <div id="transport">
-        <button id="play-btn" title="play / pause (space)" aria-label="Play">▶</button>
-        <span id="time">0:00 / 0:00</span>
-        <input type="range" id="volume" min="0" max="1" step="0.01" value="1"
-               title="volume" aria-label="Volume">
-      </div>
+  <aside id="side">
+    <div id="track-info">pick a cue, hit render</div>
+    <div id="transport">
+      <button id="play-btn" title="play / pause (space)" aria-label="Play">▶</button>
+      <span id="time">0:00 / 0:00</span>
+      <input type="range" id="volume" min="0" max="1" step="0.01" value="1"
+             title="volume" aria-label="Volume">
+    </div>
+    <div id="render-line">
+      <span id="rendered"></span>
+      <a id="download" hidden download>download WAV</a>
+    </div>
+    <fieldset id="rendering">
+      <legend>rendering</legend>
+      <label title="Length of the pieces the song renders in. Smaller ones play sooner after a change, but the whole song takes a little longer. The sound is the same.">
+        chunk <input type="number" id="chunk" step="0.5"> s</label>
+      <label title="Chunks rendered behind the playhead for every so many ahead of it">
+        behind <input type="number" id="ratio-back" min="0" max="20" step="1"></label>
+      <label>: ahead <input type="number" id="ratio-forward" min="0" max="20" step="1"></label>
+    </fieldset>
+    <div id="warnings"></div>
+    <h3>history <span class="hint">(click to go back)</span></h3>
+    <ol id="history"></ol>
+    <details><summary>about this take</summary><div id="meta"></div></details>
+  </aside>
+
+  <section id="desk">
+    <div id="arrangement">
+      <div id="timeline-head">song</div>
       <div id="timeline" role="slider" tabindex="0" aria-label="Song position"
            title="filled = rendered. Click to play from there; rendering follows.">
         <canvas></canvas>
       </div>
-      <div id="render-line">
-        <span id="rendered"></span>
-        <a id="download" hidden download>download WAV</a>
-      </div>
-      <div id="ratio" title="while rendering: blocks behind the playhead for every blocks ahead of it">
-        render behind <input type="number" id="ratio-back" min="0" max="20" step="1">
-        : ahead <input type="number" id="ratio-forward" min="0" max="20" step="1">
-      </div>
+      <div id="playhead" hidden></div>
     </div>
-    <div id="meta"></div>
-    <div id="warnings"></div>
-    <h3>history <span class="hint">(click to A/B)</span></h3>
-    <ol id="history"></ol>
+    <div id="editor" hidden></div>
+    <div id="controls"></div>
   </section>
-  <section id="controls"></section>
 </main>
 
 <footer>
   <span>deterministic: same docs + seeds ⇒ same audio.</span>
-  <span>docs live in <code>genres/</code> and <code>videos/</code> — have an LLM write them: <code>orpheus prompt genre</code> / <code>orpheus prompt video</code></span>
+  <span>docs live in <code>genres/</code> and <code>videos/</code>; have an LLM write them: <code>orpheus prompt genre</code> / <code>orpheus prompt video</code></span>
 </footer>
 
 <script src="/player.js"></script>
+<script src="/controls.js"></script>
+<script src="/desk.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

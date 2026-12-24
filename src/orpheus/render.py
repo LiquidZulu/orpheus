@@ -11,6 +11,8 @@ from . import cache, paths, schema
 from .scheduler import Scheduler
 from .takes import Take
 
+CHUNK_S = 10  # nobody is listening yet, and large blocks waste less lead-in
+
 
 def render_video(video_name: str, cue_id: str | None = None,
                  out_dir: Path | None = None) -> list[dict]:
@@ -24,7 +26,7 @@ def render_video(video_name: str, cue_id: str | None = None,
         raise KeyError(f"cue '{cue_id}' not found in video '{title}'")
 
     scheduler = Scheduler()
-    takes = {cid: Take(scheduler, video, cid) for cid in cues}
+    takes = {cid: Take(scheduler, video, cid, chunk_s=CHUNK_S) for cid in cues}
     scheduler.focus(list(takes.values()))
     waiting = dict(takes)
     seen = -1

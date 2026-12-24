@@ -128,7 +128,8 @@ STRIP: dict[str, tuple[float, float, float]] = {
 def deep_merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in override.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
+        # a drum grid is one drawing: never half of one and half of another
+        if k != "grid" and isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = deep_merge(out[k], v)
         else:
             out[k] = copy.deepcopy(v)

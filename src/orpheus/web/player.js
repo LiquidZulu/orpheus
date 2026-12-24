@@ -1,14 +1,14 @@
 /* Plays takes while they render.
  *
- * A take arrives as 10 s blocks, in any order. The player schedules the ones
+ * A take arrives as blocks of a few seconds, in any order. The player schedules the ones
  * around the playhead back to back on the audio clock, waits when it reaches
  * one that isn't there yet, and moves to a new take without stopping: the old
  * one keeps playing until the new one can take over at the same position.
  */
 "use strict";
 
-const LOOKAHEAD = 2;      // blocks fetched and scheduled past the current one
-const KEEP_BLOCKS = 8;    // decoded blocks held per take (3.5 MB each)
+const LOOKAHEAD_S = 12;   // how far past the playhead blocks are fetched and scheduled
+const KEEP_S = 60;        // how much decoded audio is held per take (0.35 MB a second)
 const SWITCH_S = 0.08;    // crossfade between takes
 const HEADROOM = 4;       // the limiter's input range, in multiples of full scale
 
@@ -63,7 +63,7 @@ class Deck {
   /* Load the blocks around `position`; true if it can play from there now. */
   prepare(position) {
     const at = this.blockAt(position);
-    for (let i = at; i <= Math.min(at + LOOKAHEAD, this.count - 1); i++) {
+    for (let i = at; i <= Math.min(this.blockAt(position + LOOKAHEAD_S), this.count - 1); i++) {
       if (this.progress[i] === 1 && !this.buffers.has(i)) this.fetchBlock(i);
     }
     return this.gain != null && !!this.buffers.get(at);
@@ -83,7 +83,7 @@ class Deck {
       this.buffers.delete(i); // the next tick tries again
     }
     for (const old of this.buffers.keys()) {
-      if (this.buffers.size <= KEEP_BLOCKS) break;
+      if (this.buffers.size * this.blockS <= KEEP_S) break;
       if (!this.sources.has(old) && old !== i) this.buffers.delete(old);
     }
   }
