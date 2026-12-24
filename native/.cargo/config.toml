@@ -1,0 +1,4 @@
+# Built on the machine that runs it. Rust never fuses multiply-adds on its
+# own, so wider vectors change the speed and not the samples.
+[build]
+rustflags = ["-C", "target-cpu=native"]
