@@ -34,6 +34,7 @@ from pathlib import Path
 from . import paths
 from .constants import SR
 from .midi import Note
+from .scheduler import WORKERS
 from .synth import RenderError
 
 JOB_FORMAT = "orpheus-aux-stem"
@@ -97,7 +98,7 @@ def build_job(patch: str, notes: list[Note], bpm: float,
 
 class AuxRenderer:
     """The running aux renderer (`<render-cmd> --serve`, docs/AUX.md): one
-    process with a thread per core, asked for sections of stems."""
+    process with a thread per worker, asked for sections of stems."""
 
     def __init__(self) -> None:
         cmd = aux_render_cmd()
@@ -105,7 +106,7 @@ class AuxRenderer:
             raise RenderError("aux backend not available (see docs/AUX.md)")
         env = {**os.environ, "ORPHEUS_AUX_PATCH_DIR": str(patch_dir())}
         self._proc = subprocess.Popen(
-            [*cmd, "--serve"], env=env, text=True, bufsize=1,
+            [*cmd, "--serve", "--threads", str(WORKERS)], env=env, text=True, bufsize=1,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self._lock = threading.Lock()
         self._ids = itertools.count()

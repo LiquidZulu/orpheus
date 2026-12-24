@@ -1,0 +1,213 @@
+"""Stems in sections: about 10 s each, rendered in any order.
+
+A stem is cut where the fewest of its notes are sounding. Each section starts
+from silence a little early, so that whatever still rings at the cut is
+there, and fades into the next one (native/src/block.rs).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+from . import backends, kernel, paths, synth
+from .constants import SR
+from .hashing import digest
+from .scheduler import Scheduler, Task
+
+SECTION_S = 10
+FADE_FRAMES = 440  # overlap of neighbouring sections (block.rs SECTION_FADE)
+CUT_REACH_S = 3  # how far a cut may move to avoid sounding notes
+
+RELEASE_S = 8  # how long a note may ring after its end
+
+AUX_PREROLL_S = 5  # lets a section's envelopes and echoes settle
+ACTIVE_DB = 30.0  # quieter windows than this under the loudest count as rests
+
+
+class SectionedStem:
+    """What both kinds share: where the cuts are, and how loud each part of
+    the song should be, judging by the notes."""
+
+    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int):
+        self.scheduler, self.stem, self.bpm = scheduler, stem, bpm
+        beat = SR * 60 / bpm
+        self.notes: list[synth.Note] = [
+            (round(n.start * beat), round((n.start + n.dur) * beat),
+             n.pitch, min(127, max(1, int(n.vel))))
+            for n in stem.notes if 0 <= n.pitch <= 127]
+        cuts = [0, *_cuts(self.notes, frames), frames]
+        # [first frame, last frame), each reaching half a fade into its neighbours
+        self.spans = [(max(0, a - FADE_FRAMES // 2), b + FADE_FRAMES // 2)
+                      for a, b in zip(cuts, cuts[1:])]
+        weights = self.loudness_profile(cuts)
+        self.busiest = max(range(len(weights)), key=lambda i: (weights[i], -i))
+        self._busiest_weight = weights[self.busiest]
+
+    def loudness_profile(self, edges: list[int]) -> list[float]:
+        """The energy of the notes starting between each pair of frames, in
+        arbitrary units."""
+        out = [0.0] * (len(edges) - 1)
+        i = 0
+        for on, off, _, vel in sorted(self.notes):
+            while i < len(out) - 1 and on >= edges[i + 1]:
+                i += 1
+            out[i] += vel ** 4 * min(off - on, 4 * SR)
+        return out
+
+    def folder(self) -> Path:
+        return paths.cache_dir() / "stems" / self.key
+
+    def folders(self) -> list[Path]:
+        return [self.folder()]
+
+    def overlapping(self, lo: int, hi: int) -> list[int]:
+        return [i for i, (a, b) in enumerate(self.spans) if a < hi and b > lo]
+
+    def audio(self, i: int) -> kernel.Section:
+        return kernel.Section(self.spans[i][0], self.sections[i].target)
+
+
+class GmStem(SectionedStem):
+    """A stem through fluidsynth."""
+
+    backend = "fluidsynth"
+    trim = 1.0
+
+    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, sf2: Path):
+        super().__init__(scheduler, stem, bpm, frames)
+        self._sf2 = sf2
+        self.key = digest(paths.ENGINE_VERSION, "gm", json.dumps(self.notes), frames,
+                          stem.program, stem.channel, sf2, synth.GAIN)
+        self.plan()
+
+    def plan(self) -> None:
+        folder = self.folder()
+        self.sections = [
+            self.scheduler.task(folder / f"{i:03d}.f32", self._renderer(a, b))
+            for i, (a, b) in enumerate(self.spans)]
+        probe = self.sections[self.busiest]
+        self.measured = self.scheduler.task(
+            folder / "levels",
+            lambda tmp: tmp.write_text(json.dumps(
+                kernel.levels(self.audio(self.busiest)))), lambda: [probe])
+        self._levels: list[float] | None = None
+
+    def _renderer(self, a: int, b: int):
+        def make(tmp: Path) -> None:
+            heard = [n for n in self.notes if n[0] < b and n[1] > a - RELEASE_S * SR]
+            synth.render(self._sf2, heard, a, b - a, self.stem.program,
+                         self.stem.channel, tmp)
+        return make
+
+    def levels(self) -> list[float]:
+        """The busiest section's mean square, per half second."""
+        if self._levels is None:
+            self._levels = json.loads(self.measured.target.read_text())
+        return self._levels
+
+    def expected_energy(self, edges: list[int]) -> list[float]:
+        """The stem's energy between each pair of frames: the busiest
+        section's, scaled by the notes."""
+        if not self._busiest_weight:
+            return [0.0] * (len(edges) - 1)
+        a, b = self.spans[self.busiest]
+        unit = mean(self.levels()) * (b - a) / self._busiest_weight
+        return [w * unit for w in self.loudness_profile(edges)]
+
+    def needs(self, lo: int, hi: int) -> list[Task]:
+        return [self.measured, *(self.sections[i] for i in self.overlapping(lo, hi))]
+
+
+class AuxStem(SectionedStem):
+    """A stem through its aux patch.
+
+    Its GM fallback is the loudness reference: the aux stem is trimmed to
+    match it, so a part's `gain` means the same on both backends and a hot
+    patch can't bury the rest of the mix. Both are measured on one section,
+    the busiest, so the trim is known as soon as that one is rendered.
+    """
+
+    backend = "aux"
+
+    def __init__(self, scheduler: Scheduler, stem, bpm: float, duration: float,
+                 frames: int, patch: Path, gm: GmStem):
+        super().__init__(scheduler, stem, bpm, frames)
+        self._gm = gm
+        self._job = backends.build_job(patch.stem, stem.notes, bpm, duration_s=duration,
+                                       tail_s=4.0, is_drums=stem.is_drums)
+        self.key = digest(paths.ENGINE_VERSION, "aux", self._job, patch.read_bytes(),
+                          backends.renderer().build, gm.key)
+        self.expected_energy = gm.expected_energy
+        self.plan()
+
+    def plan(self) -> None:
+        self._gm.plan()
+        folder = self.folder()
+        self.sections = [
+            self.scheduler.task(folder / f"{i:03d}.f32", self._renderer(folder, a, b - a))
+            for i, (a, b) in enumerate(self.spans)]
+        probe = self.sections[self.busiest]
+
+        def measure(tmp: Path) -> None:
+            own = kernel.levels(self.audio(self.busiest))
+            tmp.write_text(repr(_matching_trim(own, self._gm.levels())))
+
+        self.trimmed = self.scheduler.task(
+            folder / "trim", measure, lambda: [probe, self._gm.measured])
+        self._trim: float | None = None
+
+    def _renderer(self, folder: Path, start: int, frames: int):
+        def make(tmp: Path) -> None:
+            job = folder / "job.json"
+            if not job.exists():
+                folder.mkdir(parents=True, exist_ok=True)
+                own = tmp.with_suffix(".json")
+                own.write_bytes(self._job)
+                own.replace(job)
+            backends.renderer().render(job, start, frames, AUX_PREROLL_S * SR, tmp)
+        return make
+
+    def folders(self) -> list[Path]:
+        return [self.folder(), self._gm.folder()]
+
+    @property
+    def trim(self) -> float:
+        if self._trim is None:
+            self._trim = float(self.trimmed.target.read_text())
+        return self._trim
+
+    def needs(self, lo: int, hi: int) -> list[Task]:
+        # the trim first: every block waits for it
+        return [self.trimmed, *(self.sections[i] for i in self.overlapping(lo, hi))]
+
+
+def _cuts(notes: list[tuple], frames: int) -> list[int]:
+    """Where to cut a stem: near every 10 s, where the fewest notes are
+    sounding, just before one starts if possible. A cut through a held aux
+    note would crossfade two different phases of it."""
+    cuts = []
+    reach = CUT_REACH_S * SR
+    for at in range(SECTION_S * SR, frames - SECTION_S * SR // 2, SECTION_S * SR):
+        near = [(a, b) for a, b, *_ in notes if a < at + reach and b > at - reach]
+        spots = [at, *(a - FADE_FRAMES for a, _ in near if abs(a - at) < reach)]
+        cuts.append(min(set(spots), key=lambda c: (
+            sum(a < c + FADE_FRAMES // 2 and b > c - FADE_FRAMES // 2 for a, b in near),
+            abs(c - at), c)))
+    return cuts
+
+
+def _matching_trim(own: list[float], reference: list[float]) -> float:
+    a, b = _active_rms(own), _active_rms(reference)
+    return b / a if a > 1e-9 and b > 1e-9 else 1.0
+
+
+def _active_rms(levels: list[float]) -> float:
+    """RMS over the windows where the stem is actually playing."""
+    floor = max(levels, default=0.0) * 10 ** (-ACTIVE_DB / 10)
+    return math.sqrt(mean([x for x in levels if x >= floor]))
+
+
+def mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else 0.0

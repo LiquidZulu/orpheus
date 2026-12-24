@@ -1,9 +1,8 @@
 //! orpheus-dsp: everything orpheus does to samples, one small job per run.
 //!
-//!   orpheus-dsp levels <stem.wav|section.f32> [start=<frame>]
+//!   orpheus-dsp levels section=<start>:<f32>
 //!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...]
-//!                     [stem=<trim>:<gain>:<reverb>:<pumped>:<wav>
-//!                      | stem=<trim>:<gain>:<reverb>:<pumped>: section=<start>:<f32>...]...
+//!                     [stem=<trim>:<gain>:<reverb>:<pumped> [section=...]...]...
 //!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
 //!
 //! Python composes and decides what to run (src/orpheus/takes.py). The same
@@ -16,10 +15,11 @@ mod par;
 mod raw;
 mod wav;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use block::{Block, Source, Stem};
+use block::{Block, Stem};
+use raw::Section;
 
 /// The only sample rate in the project (constants.SR on the Python side).
 pub const SR: usize = 44100;
@@ -40,16 +40,10 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<()> {
     match args {
-        [cmd, input, options @ ..] if cmd == "levels" => {
-            let mut start = 0;
-            for (key, value) in pairs(options)? {
-                match key {
-                    "start" => start = value.parse()?,
-                    _ => return Err(unknown(key)),
-                }
-            }
-            levels::run(Path::new(input), start)
-        }
+        [cmd, option] if cmd == "levels" => match option.split_once('=') {
+            Some(("section", section)) => levels::run(&Section::parse(section)?.path),
+            _ => Err("levels: expected section=...".into()),
+        },
         [cmd, options @ ..] if cmd == "block" => block::run(&block_options(options)?),
         [cmd, options @ ..] if cmd == "export" => {
             let (mut out, mut blocks) = (PathBuf::new(), Vec::new());
@@ -87,19 +81,16 @@ fn number(key: &str, value: &str) -> Result<f64> {
 }
 
 fn stem(value: &str) -> Result<Stem> {
-    let parts: Vec<&str> = value.splitn(5, ':').collect();
-    let [trim, gain, reverb, pumped, path] = parts[..] else {
-        return Err(format!("stem: expected trim:gain:reverb:pumped:path, got '{value}'").into());
+    let parts: Vec<&str> = value.split(':').collect();
+    let [trim, gain, reverb, pumped] = parts[..] else {
+        return Err(format!("stem: expected trim:gain:reverb:pumped, got '{value}'").into());
     };
     Ok(Stem {
         trim: number("stem", trim)?,
         gain: number("stem", gain)?,
         reverb: number("stem", reverb)?,
         pumped: pumped == "1",
-        source: match path {
-            "" => Source::Sections(Vec::new()),
-            path => Source::Whole(path.into()),
-        },
+        sections: Vec::new(),
     })
 }
 
@@ -132,11 +123,8 @@ fn block_options(args: &[String]) -> Result<Block> {
             "threads" => b.threads = value.parse()?,
             "stem" => b.stems.push(stem(value)?),
             "section" => {
-                let (start, path) = value.split_once(':').ok_or("section: expected start:path")?;
-                match b.stems.last_mut().map(|s| &mut s.source) {
-                    Some(Source::Sections(list)) => list.push((start.parse()?, path.into())),
-                    _ => return Err("section: must follow a stem without a path".into()),
-                }
+                let stem = b.stems.last_mut().ok_or("section: must follow a stem")?;
+                stem.sections.push(Section::parse(value)?);
             }
             "texture" => {
                 let (gain, path) = value.split_once(':').ok_or("texture: expected gain:path")?;

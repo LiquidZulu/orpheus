@@ -3,11 +3,26 @@
 
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::Result;
 
 const FRAME: usize = 8;
+
+/// A stretch of a stem.
+pub struct Section {
+    /// Its first frame in the song.
+    pub start: usize,
+    pub path: PathBuf,
+}
+
+impl Section {
+    /// From `start:path`.
+    pub fn parse(text: &str) -> Result<Section> {
+        let (start, path) = text.split_once(':').ok_or("section: expected start:path")?;
+        Ok(Section { start: start.parse()?, path: path.into() })
+    }
+}
 
 pub struct Raw {
     file: File,

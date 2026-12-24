@@ -9,11 +9,11 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import paths
-from .synth import run_tool
+from .synth import RenderError
 
 _build_lock = threading.Lock()
 _ready: Path | None = None
@@ -21,7 +21,7 @@ _ready: Path | None = None
 BLOCK_THREADS = 3  # blocks already run side by side
 
 
-def _binary() -> Path:
+def build() -> Path:
     """The kernel's path, built first if it is missing or out of date."""
     global _ready
     env = os.environ.get("ORPHEUS_DSP", "").strip()
@@ -29,11 +29,11 @@ def _binary() -> Path:
         return Path(env)
     with _build_lock:
         if _ready is None:
-            _ready = _build()
+            _ready = _cargo_build()
         return _ready
 
 
-def _build() -> Path:
+def _cargo_build() -> Path:
     crate = paths.root() / "native"
     if not crate.is_dir():  # ORPHEUS_ROOT may be a data-only directory
         crate = Path(__file__).resolve().parents[2] / "native"
@@ -54,46 +54,56 @@ def _build() -> Path:
     return binary
 
 
-WINDOW_S = 0.5  # of `levels` (native/src/levels.rs)
+@dataclass(frozen=True)
+class Section:
+    """A stretch of a stem, in raw f32 stereo, and its first frame."""
+    start: int
+    file: Path
+
+    def __str__(self) -> str:
+        return f"{self.start}:{self.file}"
 
 
 @dataclass(frozen=True)
 class Stem:
-    """One stem as `block` reads it: a whole wav, or sections with their
-    first frames."""
     trim: float
     gain: float
     reverb: float
     pumped: bool
-    whole: Path | None = None
-    sections: list[tuple[int, Path]] = field(default_factory=list)
+    sections: list[Section]
 
 
-def levels(audio: Path, start: int = 0) -> tuple[int, list[float]]:
-    """The mean square of every half second of a stem, or of a section that
-    starts at frame `start`; and which half second of the song is first."""
-    first, *values = run_tool([_binary(), "levels", audio, f"start={start}"],
-                              "measuring loudness").split()
-    return int(first), [float(v) for v in values]
+def levels(section: Section) -> list[float]:
+    """The mean square of each half second of a section."""
+    out = _run([build(), "levels", f"section={section}"], "measuring loudness")
+    return [float(v) for v in out.split()]
 
 
 def block(out: Path, stems: list[Stem], texture: tuple[Path, float] | None,
           **params: float) -> None:
     """Mix and master one stretch of a song. `params` are the numeric fields
     of `Block` in native/src/block.rs."""
-    cmd = [_binary(), "block", f"out={out}", f"threads={BLOCK_THREADS}"]
+    cmd = [build(), "block", f"out={out}", f"threads={BLOCK_THREADS}"]
     cmd += [f"{k}={v!r}" for k, v in params.items()]
     for s in stems:
-        cmd.append(f"stem={s.trim!r}:{float(s.gain)!r}:{float(s.reverb)!r}:"
-                   f"{int(s.pumped)}:{s.whole or ''}")
-        cmd += [f"section={start}:{path}" for start, path in s.sections]
+        cmd.append(f"stem={s.trim!r}:{float(s.gain)!r}:{float(s.reverb)!r}:{int(s.pumped)}")
+        cmd += [f"section={section}" for section in s.sections]
     if texture is not None:
         path, gain = texture
         cmd.append(f"texture={gain!r}:{path}")
-    run_tool(cmd, "mixing")
+    _run(cmd, "mixing")
 
 
 def export(out: Path, blocks: list[Path], gain: float, level: float) -> None:
     """Finished blocks to a 24-bit wav."""
-    run_tool([_binary(), "export", f"out={out}", f"gain={gain!r}", f"level={level!r}",
+    _run([build(), "export", f"out={out}", f"gain={gain!r}", f"level={level!r}",
               *(f"in={b}" for b in blocks)], "export")
+
+
+def _run(cmd: list, what: str) -> str:
+    """Run the kernel; returns its stdout."""
+    proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RenderError(f"{what} failed (exit {proc.returncode}): "
+                          f"{proc.stderr.strip()[-800:]}")
+    return proc.stdout

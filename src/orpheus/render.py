@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import paths, schema
+from . import cache, paths, schema
 from .scheduler import Scheduler
 from .takes import Take
 
@@ -17,7 +17,7 @@ def render_video(video_name: str, cue_id: str | None = None,
     t0 = time.time()
     video = schema.load_video(video_name)
     title = str(video.get("title") or Path(video_name).stem)
-    out = out_dir or (paths.build_dir() / _safe(title))
+    out = out_dir or (paths.build_dir() / safe_name(title))
     out.mkdir(parents=True, exist_ok=True)
     cues = [c["id"] for c in video["cues"] if cue_id in (None, c["id"])]
     if not cues:
@@ -35,7 +35,7 @@ def render_video(video_name: str, cue_id: str | None = None,
                 raise RuntimeError(f"cue '{cid}': {error}") from error
             if take.done:
                 del waiting[cid]
-                dst = out / f"{_safe(cid)}.wav"
+                dst = out / f"{safe_name(cid)}.wav"
                 # a new file, not an overwrite: ext4 flushes a replaced file
                 # to disk first, and an editor may still be reading the old one
                 dst.unlink(missing_ok=True)
@@ -48,6 +48,7 @@ def render_video(video_name: str, cue_id: str | None = None,
     manifests = [t.info for t in takes.values()]
     with open(out / "manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifests, f, indent=2)
+    cache.prune()
     _say(f"  {len(cues)} cue(s) in {time.time() - t0:.1f}s")
     return manifests
 
@@ -68,5 +69,5 @@ def _say(line: str) -> None:
     print(clear + line, flush=True)
 
 
-def _safe(name: str) -> str:
-    return "".join(c if c.isalnum() or c in "-_." else "-" for c in str(name))
+def safe_name(name: str) -> str:
+    return "".join(c if c.isascii() and c.isalnum() or c in "-_." else "-" for c in str(name))

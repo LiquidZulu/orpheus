@@ -12,6 +12,7 @@ use std::f64::consts::PI;
 use std::path::PathBuf;
 
 use crate::fx::{self, Biquad, Frame, Reverb};
+use crate::raw::Section;
 use crate::{par, raw, wav, Result, SR};
 
 /// How much of the cue before a block is rendered and thrown away.
@@ -23,27 +24,21 @@ const MARGIN: usize = 128;
 /// Integer value of 1.0 between effects: two bits of headroom over full
 /// scale, so stacked stems don't clip on their way to the final gain.
 const UNITY: f64 = (1u32 << 29) as f64;
-/// Neighbouring sections of a stem overlap by this. Python's takes.FADE_FRAMES.
+/// Neighbouring sections of a stem overlap by this. Python's stems.FADE_FRAMES.
 const SECTION_FADE: usize = 440;
 
 const PUMP_RELEASE_S: f32 = 0.09;
 const FADE_IN: usize = SR / 100;
 const FADE_OUT: usize = SR * 35 / 100;
 
-pub enum Source {
-    /// A whole stem.
-    Whole(PathBuf),
-    /// Overlapping sections, each with its first frame in the cue.
-    Sections(Vec<(usize, PathBuf)>),
-}
-
 pub struct Stem {
-    /// Brings the source to its reference loudness, before the reverb.
+    /// Brings the stem to its reference loudness.
     pub trim: f64,
     pub gain: f64,
     pub reverb: f64,
     pub pumped: bool,
-    pub source: Source,
+    /// Overlapping, in order.
+    pub sections: Vec<Section>,
 }
 
 pub struct Block {
@@ -99,22 +94,9 @@ pub fn run(b: &Block) -> Result<()> {
 
 /// A stem's frames from `from`, with its reverb, in `UNITY` integers.
 fn load(stem: &Stem, from: usize, len: usize) -> Result<Vec<Frame>> {
-    let mut data = match &stem.source {
-        Source::Whole(path) => {
-            let mut data = vec![[0; 2]; len];
-            wav::Reader::open(path)?.read(from, &mut data)?;
-            let gain = stem.trim * UNITY / 2f64.powi(31);
-            for s in data.iter_mut().flatten() {
-                *s = (*s as f64 * gain) as i32;
-            }
-            data
-        }
-        Source::Sections(sections) => {
-            let gain = (stem.trim * UNITY) as f32;
-            let joined = join(sections, from, len)?;
-            joined.iter().map(|f| f.map(|s| (s * gain) as i32)).collect()
-        }
-    };
+    let gain = (stem.trim * UNITY) as f32;
+    let joined = join(&stem.sections, from, len)?;
+    let mut data: Vec<Frame> = joined.iter().map(|f| f.map(|s| (s * gain) as i32)).collect();
     if stem.reverb > 0.01 {
         let amount = stem.reverb.clamp(0.0, 1.0);
         fx::reverb(
@@ -130,23 +112,21 @@ fn load(stem: &Stem, from: usize, len: usize) -> Result<Vec<Frame>> {
     Ok(data)
 }
 
-/// Sections laid end to end, each fading into the next. The outer edges of
-/// the first and last ones are not faded.
-fn join(sections: &[(usize, PathBuf)], from: usize, len: usize) -> Result<Vec<[f32; 2]>> {
+/// Sections laid end to end, each fading into the next.
+fn join(sections: &[Section], from: usize, len: usize) -> Result<Vec<[f32; 2]>> {
     let mut out = vec![[0f32; 2]; len];
-    for (start, path) in sections {
-        let file = raw::Raw::open(path)?;
-        let end = start + file.frames;
-        let (lo, hi) = ((*start).max(from), end.min(from + len));
+    for section in sections {
+        let file = raw::Raw::open(&section.path)?;
+        let (start, end) = (section.start, section.start + file.frames);
+        let (lo, hi) = (start.max(from), end.min(from + len));
         if lo >= hi {
             continue;
         }
-        let first = *start == 0;
-        for (i, s) in file.read(lo - start, hi - lo)?.into_iter().enumerate() {
-            let at = lo + i;
-            let fade = |distance: usize| ((distance as f32 + 0.5) / SECTION_FADE as f32).min(1.0);
-            let rising = if first { 1.0 } else { fade(at - start) };
-            // past the last section comes silence, so its fade is harmless
+        let fade = |distance: usize| ((distance as f32 + 0.5) / SECTION_FADE as f32).min(1.0);
+        for (at, s) in (lo..hi).zip(file.read(lo - start, hi - lo)?) {
+            // the song's first section has nothing to fade in from; its last
+            // one fades past the end of the song
+            let rising = if start == 0 { 1.0 } else { fade(at - start) };
             let w = rising * fade(end - 1 - at);
             let o = &mut out[at - from];
             o[0] += s[0] * w;

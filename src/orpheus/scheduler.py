@@ -94,6 +94,10 @@ class Scheduler:
                                      daemon=True).start()
             self._notify()
 
+    def is_live(self, take) -> bool:
+        with self._changed:
+            return take in self._live
+
     def wait(self, seen: int = -1, timeout: float | None = None) -> int:
         """Block until something changes after version `seen`; the new version."""
         with self._changed:
