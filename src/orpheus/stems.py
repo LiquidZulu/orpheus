@@ -241,13 +241,13 @@ class Track:
     """A stem with its own effects, ready to mix: in pieces that meet exactly.
     Gain and pump belong to the mix, so changing them leaves this alone."""
 
-    PIECE_S = 6
-
-    def __init__(self, stem: GmStem | AuxStem, strip: dict, reverb: float, frames: int):
+    def __init__(self, stem: GmStem | AuxStem, strip: dict, reverb: float, frames: int,
+                 piece_s: int):
         self.source = stem
         self.name = stem.stem.name
         self._reverb = reverb
         self._frames = frames
+        self._size = piece_s * SR
         self._eq = [b for b in strip["eq"] if b["db"]]
         # those that do something
         self._strip = {k: v for k, v in strip.items()
@@ -255,13 +255,12 @@ class Track:
         # enough for the filters and the reverb to settle
         self._lead = int(SR * (0.3 + reverb_s(reverb * 70, 40 + reverb * 50)))
         self.key = digest(paths.ENGINE_VERSION, "track", stem.key, reverb, frames,
-                          self.PIECE_S, json.dumps([self._strip, self._eq]))
+                          piece_s, json.dumps([self._strip, self._eq]))
         self.plan()
 
     def plan(self) -> None:
-        size = self.PIECE_S * SR
-        self.pieces = [self._piece(i, start, min(size, self._frames - start))
-                       for i, start in enumerate(range(0, self._frames, size))]
+        self.pieces = [self._piece(i, start, min(self._size, self._frames - start))
+                       for i, start in enumerate(range(0, self._frames, self._size))]
 
     def folder(self) -> Path:
         return paths.cache_dir() / "tracks" / self.key
@@ -282,11 +281,10 @@ class Track:
                                           lambda: self.source.needs(lo, hi))
 
     def overlapping(self, lo: int, hi: int) -> range:
-        size = self.PIECE_S * SR
-        return range(lo // size, min(len(self.pieces), (hi - 1) // size + 1))
+        return range(lo // self._size, min(len(self.pieces), (hi - 1) // self._size + 1))
 
     def audio(self, i: int) -> kernel.Section:
-        return kernel.Section(i * self.PIECE_S * SR, self.pieces[i].target)
+        return kernel.Section(i * self._size, self.pieces[i].target)
 
 
 def reverb_s(reverberance: float, room: float) -> float:

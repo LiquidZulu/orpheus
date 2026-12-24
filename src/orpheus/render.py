@@ -11,7 +11,9 @@ from . import cache, paths, schema
 from .scheduler import Scheduler
 from .takes import Take
 
-CHUNK_S = 10  # nobody is listening yet, and large blocks waste less lead-in
+# nobody is listening yet, and large pieces waste less on their lead-in
+CHUNK_S = 10
+PIECE_S = 20
 
 
 def render_video(video_name: str, cue_id: str | None = None,
@@ -26,7 +28,8 @@ def render_video(video_name: str, cue_id: str | None = None,
         raise KeyError(f"cue '{cue_id}' not found in video '{title}'")
 
     scheduler = Scheduler()
-    takes = {cid: Take(scheduler, video, cid, chunk_s=CHUNK_S) for cid in cues}
+    takes = {cid: Take(scheduler, video, cid, chunk_s=CHUNK_S, piece_s=PIECE_S)
+             for cid in cues}
     scheduler.focus(list(takes.values()))
     waiting = dict(takes)
     seen = -1
@@ -44,13 +47,14 @@ def render_video(video_name: str, cue_id: str | None = None,
                 take.export(dst)
                 take.info["wav_out"] = str(dst)
                 _say(f"  {dst}  [{take.info['bpm']} bpm, {take.info['key']}]")
+                # as they go: all of a video at once is more than a disk keeps up with
+                cache.prune({f for t in waiting.values() for f in t.folders()})
         if waiting:
             seen = scheduler.wait(seen)
 
     manifests = [t.info for t in takes.values()]
     with open(out / "manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifests, f, indent=2)
-    cache.prune()
     _say(f"  {len(cues)} cue(s) in {time.time() - t0:.1f}s")
     return manifests
 

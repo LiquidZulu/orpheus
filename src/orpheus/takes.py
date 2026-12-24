@@ -37,6 +37,7 @@ TEXTURE_KINDS = {"vinyl", "tape", "rain"}  # textures.TEXTURES, without importin
 
 CHUNK_S = 2.0  # a block, unless the studio asks for another size
 CHUNK_LIMITS = (0.5, 30.0)
+PIECE_S = 6
 TAIL_S = 2  # reverb rings out this long past the music
 SETTLE_S = 2.0  # for the compressor and filters, at the start of a block
 MARGIN_FRAMES = 128  # what a block hears past its edges (block.rs MARGIN)
@@ -45,10 +46,12 @@ MARGIN_FRAMES = 128  # what a block hears past its edges (block.rs MARGIN)
 class Take:
     def __init__(self, scheduler: Scheduler, video: dict, cue_id: str,
                  live_overrides: dict | None = None, like: Take | None = None,
-                 chunk_s: float = CHUNK_S, solo: frozenset[str] = frozenset()):
+                 chunk_s: float = CHUNK_S, solo: frozenset[str] = frozenset(),
+                 piece_s: int = PIECE_S):
         """`like`: an earlier take of the same cue, to judge loudness by until
         this one is finished. `chunk_s`: the length of a block. `solo`: mix only
-        these parts, as loud as they are in the whole song."""
+        these parts, as loud as they are in the whole song. `piece_s`: the length
+        of the pieces that a part's track is made in."""
         self._scheduler = scheduler
         spec, cue, warnings = schema.resolve_cue(video, cue_id, live_overrides)
         self.spec = spec
@@ -79,7 +82,7 @@ class Take:
                 if patch else gm)
         self.tracks = {
             s.stem.name: Track(s, spec["parts"][s.stem.name]["strip"], s.stem.reverb,
-                               self.frames + MARGIN_FRAMES)
+                               self.frames + MARGIN_FRAMES, piece_s)
             for s in self._stems}
         self._audible = [t for name, t in self.tracks.items() if not solo or name in solo]
 
@@ -130,7 +133,7 @@ class Take:
             "sample_rate": SR,
             "frames": self.frames,
             "block_frames": self.block_frames,
-            "track_frames": Track.PIECE_S * SR,
+            "track_frames": piece_s * SR,
             "tracks_made": {name: t.key for name, t in self.tracks.items()},
             "solo": sorted(solo),
             "level": self.level,
