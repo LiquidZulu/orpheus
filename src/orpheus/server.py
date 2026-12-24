@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import automation, backends, cache, desk, gm, kernel, paths, schema
+from . import backends, cache, desk, gm, kernel, paths, schema
 from .render import safe_name
 from .scheduler import Scheduler
 from .takes import CHUNK_LIMITS, CHUNK_S, Take
@@ -109,7 +109,6 @@ class Handler(BaseHTTPRequestHandler):
             "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
             "instruments": gm.FAMILIES,
             "soundfonts": sorted(paths.soundfonts().keys()),
-            "eases": list(automation.EASES),
         })
 
     def _query(self) -> dict:
@@ -223,8 +222,10 @@ class Handler(BaseHTTPRequestHandler):
             take = Take(scheduler, video, payload["cue"], overrides,
                         like=latest.get(song), solo=solo,
                         chunk_s=float(payload.get("chunk") or CHUNK_S))
-            if take.id in takes and not takes[take.id].error():
-                take = takes[take.id]
+            known = takes.get(take.id)
+            if known and not known.error():
+                known.info = take.info  # sounds the same, but may have other warnings
+                take = known
             takes[take.id] = take
             if not solo:
                 latest[song] = take

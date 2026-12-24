@@ -31,6 +31,7 @@ from .hashing import digest
 
 STEP = SR // 100  # frames between a curve's samples
 HEIGHTS = ("small", "normal", "tall")  # of a lane in the studio
+TAIL_S = 3  # how far curves go on after the music, for its reverb
 SEEN = 1500  # how many samples of a curve the studio gets to draw
 
 
@@ -234,7 +235,7 @@ class Automation:
         return [b for b in moving if isinstance(b["db"], Curve) or b["db"]]
 
 
-def build(spec: dict, seconds: float, bpm: float, beat_at: Callable[[float], float] | None,
+def build(spec: dict, duration: float, bpm: float, beat_at: Callable[[float], float] | None,
           warnings: list[str], only: Callable[[str], bool] = lambda knob: True,
           into: Automation | None = None) -> Automation:
     """The curves of a resolved spec. `beat_at` counts beats, for code; `only`
@@ -245,7 +246,7 @@ def build(spec: dict, seconds: float, bpm: float, beat_at: Callable[[float], flo
     if not lanes:
         return out
     knobs = desk.knobs(spec)
-    n = int(seconds * SR) // STEP + 2
+    n = int((duration + TAIL_S) * SR) // STEP + 2
     written = []
     for lane in lanes:
         path = lane["knob"]
@@ -256,12 +257,18 @@ def build(spec: dict, seconds: float, bpm: float, beat_at: Callable[[float], flo
                     knob["still"] if knob else "no such knob (on this sound, at least)"))
         elif lane["kind"] == "code":
             written.append((lane, knob))
-        elif lane["points"] and not lane["muted"]:
+        elif not lane["points"] or lane["muted"]:
+            pass
+        elif not any(knob["min"] <= p["value"] <= knob["max"] for p in lane["points"]):
+            # another sound's knob of the same name, most likely
+            warnings.append(f"automation: {path}: all its values are outside this knob's range "
+                            f"({knob['min']:g} to {knob['max']:g}); leaving the knob where it is")
+        else:
             out.curves[path] = _drawn(
                 tuple((p["at"], float(p["value"]), p["ease"]) for p in lane["points"]),
                 knob["min"], knob["max"], knob.get("curve", 1), n)
     if written:
-        _run(written, spec, n, bpm, beat_at, warnings, out)
+        _run(written, spec, n, duration, bpm, beat_at, warnings, out)
     return out
 
 
@@ -293,15 +300,15 @@ def _drawn(points: tuple, lo: float, hi: float, bend: float, n: int) -> Curve:
 
 
 # -------------------------------------------------------------------- code
-def _run(written: list[tuple[dict, dict]], spec: dict, n: int, bpm: float,
+def _run(written: list[tuple[dict, dict]], spec: dict, n: int, duration: float, bpm: float,
          beat_at: Callable[[float], float] | None, warnings: list[str],
          out: Automation) -> None:
     for lane, knob in written:
         path = lane["knob"]
         lo, hi = knob["min"], knob["max"]
         scope = {"min": lo, "max": hi, "rest": _rest(spec, knob), "bpm": bpm,
-                 "duration": (n - 2) * STEP / SR}
-        beats = [beat_at(i) for i in range(int(scope["duration"]) + 2)] if beat_at else None
+                 "duration": duration}
+        beats = [beat_at(i) for i in range(n * STEP // SR + 2)] if beat_at else None
         try:
             curve = evaluate(lane["code"], json.dumps({**scope, "beats": beats, "n": n,
                                                        "step": STEP / SR}))

@@ -239,12 +239,12 @@ def plan(spec: dict, cue: dict, video_seed: str, warnings: list[str]
     def is_tempo(knob: str) -> bool:
         return knob.startswith("tempo.")
 
-    seconds = float(cue["duration"]) + 3
+    duration = float(cue["duration"])
     clock = plan_clock(spec, cue, video_seed, Automation())
-    curves = automation.build(spec, seconds, clock.bpm, None, warnings, is_tempo)
+    curves = automation.build(spec, duration, clock.bpm, None, warnings, is_tempo)
     if curves.curves:
         clock = plan_clock(spec, cue, video_seed, curves)
-    automation.build(spec, seconds, clock.bpm, clock.beat if clock.moves else None, warnings,
+    automation.build(spec, duration, clock.bpm, clock.beat if clock.moves else None, warnings,
                      lambda knob: not is_tempo(knob), curves)
     return curves, clock
 
