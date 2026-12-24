@@ -120,6 +120,9 @@ with `ORPHEUS_AUX_PATCH_DIR` in the environment pointing at
    `button`, `toggle`) on the render path — constants instead.
 3. **Offline**: render the full duration + tail and exit; never stream.
 
+Several stems render at once, so the renderer must also tolerate concurrent
+invocations; each gets its own job and output path.
+
 ### Versioning
 
 If the renderer's DSP changes in a way that alters output, bump
@@ -130,7 +133,7 @@ in `ORPHEUS_AUX_RENDER` (e.g. a versioned path) so caches turn over.
 
 ## What orpheus still does for aux stems
 
-Per-stem sox reverb (`reverb` on the part), stem gain, the sidechain
+Per-stem reverb (`reverb` on the part), stem gain, the sidechain
 pump, textures, master fx chain, loudness and exact-duration trimming
 all apply identically to both backends — a patch should produce a
 reasonably dry, healthy-level signal and let orpheus do the mix.

@@ -16,7 +16,7 @@ Same docs + same seeds ⇒ byte-identical audio, every time.
                 │
          fluidsynth (offline)   GM soundfonts → per-stem audio
                 │
-         fx + mixdown           sox / numpy: reverb, pump, vinyl, master
+         fx + mixdown           native/ (Rust): reverb, pump, vinyl, master
                 │
        build/<video>/<cue>.wav
 ```
@@ -33,7 +33,7 @@ direnv allow     # or: nix develop
 On entry the shell prints a menu of the available commands; type `menu`
 to see it again.
 
-That provides python+numpy, fluidsynth, sox, ffmpeg and two General MIDI
+That provides python+numpy, fluidsynth, cargo, ffmpeg and two General MIDI
 soundfont libraries (GeneralUser GS, FluidR3 — both licensed for
 commercial use). Nothing is installed globally.
 
@@ -105,6 +105,7 @@ genres/        genre design docs (the palette library)
 videos/        per-video cue sheets
 soundfonts/    drop extra .sf2 files here, refer to them by filename
 src/orpheus/   the engine (pure python + numpy, zero pip deps)
+native/        the audio kernel (Rust, zero crates); builds itself on first use
 build/         rendered audio + cache (gitignored)
 docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans),
                styles/ (per-artist styleguides behind genre docs)
