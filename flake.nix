@@ -38,6 +38,7 @@
           rustc
           stdenv.cc
           ffmpeg
+          nodejs-slim # runs automation written as code (curve-runner.js)
           soundfont-fluid
           soundfont-generaluser-gs
         ];

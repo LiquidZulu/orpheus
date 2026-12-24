@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import backends, cache, desk, gm, kernel, paths, schema
+from . import automation, backends, cache, desk, gm, kernel, paths, schema
 from .render import safe_name
 from .scheduler import Scheduler
 from .takes import CHUNK_LIMITS, CHUNK_S, Take
@@ -109,6 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
             "instruments": gm.FAMILIES,
             "soundfonts": sorted(paths.soundfonts().keys()),
+            "eases": list(automation.EASES),
         })
 
     def _query(self) -> dict:

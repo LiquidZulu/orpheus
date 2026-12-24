@@ -9,7 +9,7 @@ A `grid` in the part (grid.py) replaces the style's template.
 
 from __future__ import annotations
 
-from .. import gm, rng
+from .. import gm, rng, schema
 from ..midi import Note
 from . import grid as grid_mod
 from .parts import BEATS_PER_BAR, Ctx, _active
@@ -104,7 +104,7 @@ def style_grid(style: str, intensity: float) -> dict[str, str]:
 def scaled_intensity(spec: dict) -> float:
     """The intensity dial after the cue's energy has had its say."""
     return min(1.0, float(spec["parts"]["drums"].get("intensity", 0.7))
-               * float(spec["_derived"].get("drum_scale", 1.0)))
+               * schema.drum_scale(spec["_derived"]["energy"]))
 
 
 def gen_drums(ctx: Ctx) -> list[Note]:
@@ -114,8 +114,6 @@ def gen_drums(ctx: Ctx) -> list[Note]:
     if template is None:
         template = _STYLES["lofi_hiphop"]
     drawn = _drawn_bars(part.get("grid"))
-    intensity = scaled_intensity(ctx.spec)
-    fills = float(part.get("fills", 0.4))
     base_vel = float(part.get("velocity", 100)) if "velocity" in part else 100.0
     r = rng.stream(*ctx.base_labels, "drums")
     notes: list[Note] = []
@@ -124,10 +122,12 @@ def gen_drums(ctx: Ctx) -> list[Note]:
     for bar in range(ctx.bars):
         if not _active(ctx, "drums", bar):
             continue
-        eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(ctx.energy, 1e-6))))
+        energy = ctx.at("energy", bar, ctx.spec["_derived"]["energy"])
+        intensity = min(1.0, ctx.part("drums", "intensity", bar, 0.7) * schema.drum_scale(energy))
+        eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(energy, 1e-6))))
         b0 = bar * BEATS_PER_BAR
 
-        is_fill_bar = (bar % 8 == 7 or bar == last_bar - 1) and r.random() < fills
+        is_fill_bar = (bar % 8 == 7 or bar == last_bar - 1) and r.random() < ctx.part("drums", "fills", bar, 0.4)
         phrase_start = bar % 8 == 0 and bar != 0
 
         if bar == last_bar:

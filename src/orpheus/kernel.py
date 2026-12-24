@@ -69,33 +69,39 @@ def levels(section: Section) -> list[float]:
 
 
 def track(out: Path, sections: list[Section], strip: dict, eq: list[dict],
-          **params: float) -> None:
+          **params: float | str) -> None:
     """A stretch of one stem with its own effects. `strip` and `params` are the
-    numeric fields of `Strip` and `Track` in native/src/block.rs."""
+    fields of `Strip` and `Track` in native/src/block.rs. Here and in `block`,
+    a setting that moves is given as text (automation.Curve.window)."""
     _run([build(), "track", f"out={out}", *_numbers(params), *_numbers(strip),
           *_bands(eq), *(f"section={s}" for s in sections)], "track effects")
 
 
-def block(out: Path, channels: list[tuple[float, bool, list[Section]]],
-          texture: tuple[Path, float] | None, eq: list[dict], **params: float) -> None:
+def block(out: Path, channels: list[tuple[float | str, bool, list[Section]]],
+          texture: tuple[Path, float | str] | None, eq: list[dict], **params: float | str) -> None:
     """Mix and master one stretch of a song from its tracks: (gain, pumped,
     pieces). `params` are the numeric fields of `Block` in block.rs."""
     cmd = [build(), "block", f"out={out}", *_numbers(params), *_bands(eq)]
     for gain, pumped, pieces in channels:
-        cmd.append(f"channel={float(gain)!r}:{int(pumped)}")
+        cmd.append(f"channel={_number(gain)}:{int(pumped)}")
         cmd += [f"section={p}" for p in pieces]
     if texture is not None:
         path, gain = texture
-        cmd.append(f"texture={gain!r}:{path}")
+        cmd.append(f"texture={_number(gain)}:{path}")
     _run(cmd, "mixing")
 
 
-def _numbers(values: dict[str, float]) -> list[str]:
-    return [f"{k}={v!r}" for k, v in values.items()]
+def _number(value: float | str) -> str:
+    return value if isinstance(value, str) else repr(value)
+
+
+def _numbers(values: dict[str, float | str]) -> list[str]:
+    return [f"{k}={_number(v)}" for k, v in values.items()]
 
 
 def _bands(eq: list[dict]) -> list[str]:
-    return [f"eq={b['type']}:{b['hz']!r}:{b['db']!r}:{b['q']!r}" for b in eq]
+    return [":".join([f"eq={b['type']}", *(_number(b[k]) for k in ("hz", "db", "q"))])
+            for b in eq]
 
 
 def export(out: Path, blocks: list[Path], gain: float, level: float) -> None:

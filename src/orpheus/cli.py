@@ -30,6 +30,7 @@ def cmd_serve(args) -> int:
 
 
 def cmd_check(args) -> int:
+    from .composer import plan
     ok = True
     for name in args.files:
         p = Path(name)
@@ -40,7 +41,9 @@ def cmd_check(args) -> int:
             if "cues" in doc:
                 video = schema.load_video(str(p))
                 for cue in video["cues"]:
-                    _, _, warnings = schema.resolve_cue(video, cue["id"])
+                    spec, resolved, warnings = schema.resolve_cue(video, cue["id"])
+                    if spec["automation"]:  # are its knobs there, does its code run
+                        plan(spec, resolved, str(video.get("seed", video.get("title", ""))), warnings)
                     for w in warnings:
                         print(f"  warn [{cue['id']}]: {w}")
                 print(f"OK  {name} ({len(video['cues'])} cues)")

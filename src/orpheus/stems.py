@@ -12,7 +12,8 @@ import json
 import math
 from pathlib import Path
 
-from . import backends, kernel, paths, synth
+from . import automation, backends, kernel, paths, synth
+from .automation import Automation, Curve
 from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
@@ -82,9 +83,10 @@ class GmStem(SectionedStem):
         super().__init__(scheduler, stem, bpm, frames)
         self._sf2 = sf2
         self._generators = synth.generators(knobs)
+        self._moving = synth.moving(knobs)
         self.key = digest(paths.ENGINE_VERSION, "gm", json.dumps(self.notes), frames,
                           stem.program, stem.channel, sf2, synth.GAIN,
-                          self._generators)
+                          self._generators, *((g, scale, c.key) for g, scale, c in self._moving))
         self.plan()
 
     def plan(self) -> None:
@@ -103,7 +105,7 @@ class GmStem(SectionedStem):
         def make(tmp: Path) -> None:
             heard = [n for n in self.notes if n[0] < b and n[1] > a - RELEASE_S * SR]
             synth.render(self._sf2, heard, a, b - a, self.stem.program,
-                         self.stem.channel, self._generators, tmp)
+                         self.stem.channel, self._generators, self._moving, tmp)
         return make
 
     def levels(self) -> list[float]:
@@ -150,7 +152,10 @@ class AuxStem(SectionedStem):
                                    gm, {}) if knobs else self
         self._job = backends.build_job(patch.stem, stem.notes, bpm, duration_s=duration,
                                        tail_s=4.0, is_drums=stem.is_drums,
-                                       params=knobs)
+                                       params={k: v for k, v in knobs.items()
+                                               if not isinstance(v, Curve)},
+                                       curves={k: v.points() for k, v in knobs.items()
+                                               if isinstance(v, Curve)})
         self.key = digest(paths.ENGINE_VERSION, "aux", self._job, patch.read_bytes(),
                           backends.renderer().build, gm.key)
         self.expected_energy = gm.expected_energy
@@ -241,21 +246,24 @@ class Track:
     """A stem with its own effects, ready to mix: in pieces that meet exactly.
     Gain and pump belong to the mix, so changing them leaves this alone."""
 
-    def __init__(self, stem: GmStem | AuxStem, strip: dict, reverb: float, frames: int,
+    def __init__(self, stem: GmStem | AuxStem, strip: dict, curves: Automation, frames: int,
                  piece_s: int):
         self.source = stem
         self.name = stem.stem.name
-        self._reverb = reverb
+        path = f"parts.{self.name}"
+        reverb = self._reverb = curves.get(f"{path}.reverb", stem.stem.reverb)
         self._frames = frames
         self._size = piece_s * SR
-        self._eq = [b for b in strip["eq"] if b["db"]]
+        self._eq = curves.eq(f"{path}.strip.eq", strip["eq"])
         # those that do something
-        self._strip = {k: v for k, v in strip.items()
+        self._strip = {k: v for k, v in curves.over(f"{path}.strip", strip).items()
                        if k in STRIP and v != STRIP[k][0]}
         # enough for the filters and the reverb to settle
-        self._lead = int(SR * (0.3 + reverb_s(reverb * 70, 40 + reverb * 50)))
-        self.key = digest(paths.ENGINE_VERSION, "track", stem.key, reverb, frames,
-                          piece_s, json.dumps([self._strip, self._eq]))
+        most = automation.highest(reverb)
+        self._lead = int(SR * (0.3 + reverb_s(most * 70, 40 + most * 50)))
+        self._rooms = {"rooms": "/".join(map(repr, reverb.rooms()))} if isinstance(reverb, Curve) else {}
+        self.key = digest(paths.ENGINE_VERSION, "track", stem.key, frames, piece_s,
+                          automation.key([reverb, self._strip, self._eq]))
         self.plan()
 
     def plan(self) -> None:
@@ -269,13 +277,14 @@ class Track:
         lo, hi = max(0, start - self._lead), start + frames
 
         def make(tmp: Path) -> None:
-            strip = dict(self._strip)
+            strip = automation.arguments(self._strip, lo, hi)
             if "drive" in strip:
                 strip["level"] = self.source.usual_rms()
             kernel.track(
                 tmp, [self.source.audio(k) for k in self.source.overlapping(lo, hi)],
-                strip, self._eq, start=start, frames=frames, lead=self._lead,
-                trim=self.source.trim, reverb=self._reverb)
+                strip, [automation.arguments(b, lo, hi) for b in self._eq],
+                start=start, frames=frames, lead=self._lead, trim=self.source.trim,
+                reverb=automation.argument(self._reverb, lo, hi), **self._rooms)
 
         return self.source.scheduler.task(self.folder() / f"{i:03d}.f32", make,
                                           lambda: self.source.needs(lo, hi))

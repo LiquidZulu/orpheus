@@ -32,10 +32,13 @@ def _shape(kind: str, label: str, **settings: dict) -> dict:
 def _eq(path: str, low: str, high: str) -> dict:
     """An equalizer: `path` holds its bands, `low` and `high` its cuts in Hz."""
     return {"path": path, "label": "Equalizer", "type": "eq",
-            "low": _slider(low, "Low cut", *_range(low), 1),
-            "high": _slider(high, "High cut", *_range(high), 1),
+            "low": _slider(low, "Low cut", *_range(low), 1, curve=3),
+            "high": _slider(high, "High cut", *_range(high), 1, curve=3),
             "bands": schema.EQ_MAX_BANDS,
-            "limits": {k: list(v[1:]) for k, v in schema.EQ_BAND.items()}}
+            # the knobs of each band, at `path`.<band>.<name>
+            "band": {k: _slider(k, label, *schema.EQ_BAND[k][1:], 0, curve=curve,
+                                default=schema.EQ_BAND[k][0])
+                     for k, label, curve in (("hz", "Hz", 3), ("db", "dB", 1), ("q", "narrow Q", 3))}}
 
 
 def _range(path: str) -> tuple[float, float]:
@@ -63,7 +66,7 @@ SONG = [
         _shape("mood", "Energy and tension", energy=_slider("energy", "Energy", 0, 1, 0.01),
                tension=_slider("tension", "Tension", 0, 1, 0.01)),
         _slider("brightness", "Brightness", 0, 1, 0.01),
-        _slider("duration", "Duration (s)", 10, 600, 5),
+        _slider("duration", "Duration (s)", 10, 600, 5, still="a song has one length"),
         {"path": "seed", "label": "Cue seed", "type": "seed"},
         _select("energy_curve", "Form", ["arc", "arc_break", "flat", "rise", "fall"]),
         _entries(),
@@ -141,6 +144,7 @@ def _track(name: str, spec: dict) -> dict:
     pan = _slider(f"{base}.strip.pan", "Pan", -1, 1, 0.02)
     track = {
         "name": name,
+        "look": part["look"],
         "enabled": bool(part.get("enabled")),
         "sound": patch.stem if patch else (
             "GM kit" if name == "drums" else str(part.get("instrument", ""))),
@@ -184,8 +188,41 @@ def _patch_knobs(base: str, about: dict) -> list[dict]:
         wide = lo >= 0 and hi / max(lo, hi / 1000) > 20 and hi != 1
         items.append(_slider(
             f"{base}.synth.{p['name']}", p["label"].capitalize(), lo, hi, 0,
-            default=p["default"], **({"curve": 3} if wide else {})))
+            default=p["default"], **({"curve": 3} if wide else {}),
+            **({} if p["moves"] else {"still": "it changes how this synth is built"})))
     return items
+
+
+def knobs(spec: dict) -> dict[str, dict]:
+    """Every knob of a resolved spec by its path, which is also how an
+    automation names it. A `still` one cannot be automated, and says why."""
+    out: dict[str, dict] = {}
+
+    def look(item: object) -> None:
+        if isinstance(item, list):
+            for i in item:
+                look(i)
+        elif isinstance(item, dict):
+            if item.get("type") == "slider":
+                out[item["path"]] = item
+            elif item.get("type") == "eq":
+                look([item["low"], item["high"]])
+                for i, _ in enumerate(_at(spec, item["path"]) or []):
+                    for name, knob in item["band"].items():
+                        path = f"{item['path']}.{i}.{name}"
+                        out[path] = {**knob, "path": path}
+            else:
+                look(list(item.values()))
+
+    look([SONG, [t["groups"] for t in tracks(spec)]])
+    return out
+
+
+def _at(spec: dict, path: str) -> object:
+    node: object = spec
+    for key in path.split("."):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node
 
 
 def _pictured(knobs: list[dict]) -> list[dict]:

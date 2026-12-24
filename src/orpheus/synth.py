@@ -17,6 +17,7 @@ from ctypes import POINTER, c_char_p, c_double, c_float, c_int, c_void_p
 from dataclasses import dataclass
 from pathlib import Path
 
+from .automation import Curve
 from .constants import SR
 
 # conservative: dense stems must never clip inside fluidsynth
@@ -24,6 +25,7 @@ GAIN = 0.35
 # Notes take effect at the start of a step. Renders that start on a multiple
 # of it are identical wherever they overlap.
 STEP = 64
+MOVE = 2  # steps between the moves of a knob that follows a curve
 FLUID_WARN = 2  # a fluid_log_level
 
 Note = tuple[int, int, int, int]  # on, off (frames), pitch, velocity
@@ -59,10 +61,21 @@ def generators(settings: dict) -> Generators:
     """Knob settings as SF2 generator offsets, without those left alone."""
     out = []
     for k in KNOBS:
+        if isinstance(settings.get(k.name), Curve):
+            continue
         value = min(k.max, max(k.min, float(settings.get(k.name, k.default))))
         if value != k.default:
             out.append((k.generator, value * k.scale))
     return tuple(out)
+
+
+Moving = list[tuple[int, float, Curve]]
+
+
+def moving(settings: dict) -> Moving:
+    """The knobs that follow a curve: (generator, scale, curve)."""
+    return [(k.generator, k.scale, settings[k.name]) for k in KNOBS
+            if isinstance(settings.get(k.name), Curve)]
 
 
 class RenderError(RuntimeError):
@@ -89,7 +102,7 @@ class _SoundFont:
         lib.delete_fluid_synth(loader)
 
     def render(self, notes: list[Note], start: int, frames: int,
-               program: int, channel: int, gens: Generators = ()) -> array:
+               program: int, channel: int, gens: Generators, curves: Moving) -> array:
         # A new synth each time: one that has played before, even when reset,
         # rounds differently, and renders must repeat bit for bit. It is the
         # soundfont that takes long to load.
@@ -97,13 +110,13 @@ class _SoundFont:
         synth = lib.new_fluid_synth(self._settings)
         lib.fluid_synth_add_sfont(synth, self._font)
         try:
-            return self._play(synth, notes, start, frames, program, channel, gens)
+            return self._play(synth, notes, start, frames, program, channel, gens, curves)
         finally:
             lib.fluid_synth_remove_sfont(synth, self._font)
             lib.delete_fluid_synth(synth)
 
     def _play(self, synth: c_void_p, notes: list[Note], start: int, frames: int,
-              program: int, channel: int, gens: Generators) -> array:
+              program: int, channel: int, gens: Generators, curves: Moving) -> array:
         lib = self._lib
         lib.fluid_synth_program_reset(synth)
         if channel != 9:
@@ -114,10 +127,13 @@ class _SoundFont:
         events = [(on // STEP, 1, pitch, vel) for on, _, pitch, vel in notes]
         events += [(max(off // STEP, on // STEP + 1), 0, pitch, 0)
                    for on, off, pitch, _ in notes]
-        events.sort()
         # from the first note still heard, so it has its attack behind it
         begin = min([start // STEP, *(on // STEP for on, *_ in notes)])
         end = -(-(start + frames) // STEP)
+        if curves:  # moves come before the notes of their step
+            events += [(step, -1, 0, 0) for step in range(begin, end)
+                       if step % MOVE == 0 or step == begin]
+        events.sort()
         out = array("f", bytes((end - begin) * STEP * 8))
         address = out.buffer_info()[0]
         at = begin
@@ -130,7 +146,11 @@ class _SoundFont:
                 at = step
             if step == end:
                 break
-            if is_on:
+            if is_on < 0:
+                seconds = (step - step % MOVE) * STEP / SR
+                for generator, scale, curve in curves:
+                    lib.fluid_synth_set_gen(synth, channel, generator, curve.at(seconds) * scale)
+            elif is_on:
                 lib.fluid_synth_noteon(synth, channel, pitch, vel)
             else:
                 lib.fluid_synth_noteoff(synth, channel, pitch)
@@ -143,14 +163,14 @@ _idle_lock = threading.Lock()
 
 
 def render(sf2: Path, notes: list[Note], start: int, frames: int,
-           program: int, channel: int, gens: Generators, out: Path) -> None:
+           program: int, channel: int, gens: Generators, curves: Moving, out: Path) -> None:
     """Frames `start`.. of a stem, as raw f32 stereo. `notes` are those heard
     in them, however early they began."""
     with _idle_lock:
         font = _idle[sf2].pop() if _idle[sf2] else None
     font = font or _SoundFont(sf2)
     with open(out, "wb") as f:
-        font.render(notes, start, frames, program, channel, gens).tofile(f)
+        font.render(notes, start, frames, program, channel, gens, curves).tofile(f)
     with _idle_lock:
         _idle[sf2].append(font)
 

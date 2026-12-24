@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import paths, rng
+from . import automation, paths, rng
 from .composer import grid
 
 GENRE_DEFAULTS: dict[str, Any] = {
@@ -200,6 +200,7 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
             if key in part:
                 _clamp_path(spec, f"parts.{pname}.{key}", lo, hi, warnings)
         _sanitize_sound(pname, part, warnings)
+        part["look"] = automation.look(part.get("look"), f"parts.{pname}.look", warnings)
     t = spec.get("tempo", {})
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
@@ -329,28 +330,38 @@ def apply_vibes(spec: dict, cue: dict) -> dict:
     tension = min(1.0, max(0.0, float(cue.get("tension", 0.3))))
     brightness = min(1.0, max(0.0, float(cue.get("brightness", 0.5))))
 
-    t = spec["tempo"]
     spec["_derived"] = {
         "energy": energy, "tension": tension, "brightness": brightness,
-        "bpm_hint": t["min"] + (t["max"] - t["min"]) * energy,
     }
 
     # scales are applied downstream (composer/pipeline) so the doc values —
     # and the dials showing them — stay WYSIWYG
-    spec["_derived"]["density_scale"] = 0.6 + 0.8 * energy
-    spec["_derived"]["drum_scale"] = 0.55 + 0.9 * energy
-    spec["_derived"]["lowpass_scale"] = 0.55 + 0.9 * brightness
+    return spec
 
-    # tension picks darker modes from the genre's list and sharpens rhythm
-    modes = spec["key"].get("modes") or ["minor"]
+
+def density_scale(energy: float) -> float:
+    return 0.6 + 0.8 * energy
+
+
+def drum_scale(energy: float) -> float:
+    return 0.55 + 0.9 * energy
+
+
+def lowpass_scale(brightness: float) -> float:
+    return 0.55 + 0.9 * brightness
+
+
+def chromatic(tension: float) -> float:
+    return 0.25 * tension
+
+
+def mode_for(modes: list[str], tension: float) -> str:
+    """Tension picks darker modes from the genre's list."""
     ranked = sorted(
         modes,
         key=lambda m: _MODE_DARKNESS.index(m) if m in _MODE_DARKNESS else 5,
     )
-    idx = round(tension * (len(ranked) - 1))
-    spec["_derived"]["mode_pref"] = ranked[idx]
-    spec["_derived"]["chromatic"] = 0.25 * tension
-    return spec
+    return ranked[round(tension * (len(ranked) - 1))]
 
 
 # keys outside `parts` that may also be given as a list of options
@@ -410,4 +421,5 @@ def resolve_cue(video: dict, cue_id: str,
     spec = apply_vibes(spec, cue)
 
     cue["duration"] = min(1200.0, max(5.0, float(cue.get("duration", 60))))
+    spec["automation"] = automation.clean(spec.get("automation"), cue["duration"], warnings)
     return spec, cue, warnings

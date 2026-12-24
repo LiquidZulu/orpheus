@@ -32,6 +32,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 from . import paths
+from .automation import Curve, Setting
 from .constants import SR
 from .midi import Note
 from .scheduler import WORKERS
@@ -39,7 +40,7 @@ from .synth import RenderError
 
 JOB_FORMAT = "orpheus-aux-stem"
 JOB_VERSION = 1
-PROTOCOL = 3
+PROTOCOL = 4
 
 
 def aux_render_cmd() -> list[str] | None:
@@ -73,7 +74,7 @@ def resolve_patch(name: str) -> Path | None:
 
 def build_job(patch: str, notes: list[Note], bpm: float,
               duration_s: float, tail_s: float, is_drums: bool,
-              params: dict | None = None) -> bytes:
+              params: dict | None = None, curves: dict | None = None) -> bytes:
     """Serialize a render job. Stable key order => stable cache hashing."""
     job = {
         "format": JOB_FORMAT,
@@ -96,6 +97,8 @@ def build_job(patch: str, notes: list[Note], bpm: float,
     }
     if params:
         job["params"] = params
+    if curves:
+        job["curves"] = curves
     return json.dumps(job, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -204,11 +207,15 @@ def describe_patch(patch: Path) -> dict:
     return _descriptions[key]
 
 
-def patch_settings(patch: Path, knobs: dict) -> dict[str, float]:
+def patch_settings(patch: Path, knobs: dict) -> dict[str, Setting]:
     """The settings among `knobs` that this patch has and that change it."""
     out = {}
     for p in describe_patch(patch)["params"]:
-        value = min(p["max"], max(p["min"], float(knobs.get(p["name"], p["default"]))))
+        value = knobs.get(p["name"], p["default"])
+        if isinstance(value, Curve):
+            out[p["name"]] = value
+            continue
+        value = min(p["max"], max(p["min"], float(value)))
         if value != p["default"]:
             out[p["name"]] = value
     return out
