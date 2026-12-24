@@ -3,23 +3,33 @@
 Every intermediate product is content-addressed: stems are keyed by their
 MIDI bytes + soundfont + fx, the mix by its stem keys + mix params. Turning
 one dial re-does only the stages that dial touches, so auditioning is fast.
+
+Python only decides what to render. The work happens in subprocesses
+(fluidsynth, the aux renderer, the native kernel), so stems and whole cues
+run concurrently on plain threads.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import numpy as np
-
-from . import audio, backends, paths, schema, synth, textures
+from . import backends, kernel, paths, schema, synth
 from .composer import compose
-from .midi import write_midi
+from .constants import SR
+from .midi import midi_bytes
 
 SYNTH_GAIN = 0.35  # conservative: dense stems must never clip inside fluidsynth
 PUMP_TARGETS = {"pad", "chords", "arp"}
+TEXTURE_KINDS = {"vinyl", "tape", "rain"}  # textures.TEXTURES, without importing numpy
+MIX_TAIL_S = 2.5  # what the kernel renders past a cue's end (native/src/mix.rs)
 
 
 def _h(*parts: object) -> str:
@@ -33,170 +43,174 @@ def _h(*parts: object) -> str:
     return m.hexdigest()[:24]
 
 
-def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
-               *, keep_stems: bool = True) -> dict:
+_making: dict[Path, threading.Lock] = {}
+_making_guard = threading.Lock()
+
+
+def _cached(target: Path, make: Callable[[Path], None]) -> bool:
+    """Make `target` unless it exists; True if it did. `make(tmp)` renders
+    under a scratch name and the finished file is moved into place, so the
+    cache never holds half a file, and concurrent renders that need the same
+    one wait for it instead of doing it twice."""
+    if target.exists():
+        return True
+    with _making_guard:
+        lock = _making.setdefault(target, threading.Lock())
+    with lock:
+        if target.exists():
+            return True
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir = paths.cache_dir() / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp = tmp_dir / f"{target.stem}-{os.getpid()}{target.suffix}"
+        make(tmp)
+        tmp.replace(target)
+    return False
+
+
+def _render_gm(stem, bpm: float, sf2: Path) -> tuple[Path, bool]:
+    """A stem through fluidsynth. Returns (wav, was cached)."""
+    midi = midi_bytes(stem.notes, bpm, program=stem.program,
+                      channel=stem.channel, tail_beats=8.0)
+    key = _h(paths.ENGINE_VERSION, "stem", midi, sf2,
+             SYNTH_GAIN, round(stem.reverb, 4))
+    wav = paths.cache_dir() / "stems" / f"{key}.wav"
+
+    def make(tmp: Path) -> None:
+        midi_file = tmp.with_suffix(".mid")
+        midi_file.write_bytes(midi)
+        if stem.reverb > 0.01:
+            raw = tmp.with_suffix(".raw.wav")
+            synth.render_midi(midi_file, sf2, raw, gain=SYNTH_GAIN)
+            kernel.finish_stem(raw, tmp, stem.reverb)
+            raw.unlink()
+        else:
+            synth.render_midi(midi_file, sf2, tmp, gain=SYNTH_GAIN)
+        midi_file.unlink()
+
+    return wav, _cached(wav, make)
+
+
+def _render_aux(stem, patch: Path, bpm: float, duration: float,
+                sf2: Path) -> tuple[Path, bool]:
+    """A stem through its aux patch. Returns (wav, was cached).
+
+    The GM fallback render is the loudness reference: the aux stem is scaled
+    to match it, so a part's `gain` means the same on both backends and a
+    hot patch can't bury the rest of the mix.
+    """
+    job = backends.build_job(patch.stem, stem.notes, bpm, duration_s=duration,
+                             tail_s=4.0, is_drums=stem.is_drums)
+    key = _h(paths.ENGINE_VERSION, "aux-stem", job, patch.read_bytes(),
+             round(stem.reverb, 4), stem.program, stem.channel, sf2, SYNTH_GAIN)
+    wav = paths.cache_dir() / "stems" / f"{key}.wav"
+
+    def make(tmp: Path) -> None:
+        raw = tmp.with_suffix(".raw.wav")
+        with ThreadPoolExecutor(1) as pool:
+            reference = pool.submit(_render_gm, stem, bpm, sf2)
+            backends.render_stem_aux(job, raw)
+        kernel.finish_stem(raw, tmp, stem.reverb, match=reference.result()[0])
+        raw.unlink()
+
+    return wav, _cached(wav, make)
+
+
+def _render_texture(kind: str, length: int, labels: tuple) -> Path:
+    key = _h(paths.ENGINE_VERSION, "texture", kind, length, *labels)
+    raw = paths.cache_dir() / "textures" / f"{key}.f32"
+
+    def make(tmp: Path) -> None:
+        from . import textures  # numpy: slow to import, rarely needed
+        textures.write_texture(kind, length, labels, tmp)
+
+    _cached(raw, make)
+    return raw
+
+
+def render_cue(video: dict, cue_id: str,
+               live_overrides: dict | None = None) -> dict:
     """Render one cue. Returns a manifest dict (paths relative to build/)."""
     t0 = time.time()
     spec, cue, warnings = schema.resolve_cue(video, cue_id, live_overrides)
     video_seed = str(video.get("seed", video.get("title", "")))
     comp = compose(spec, cue, video_seed)
     sf2 = paths.resolve_soundfont(str(spec.get("soundfont", "generaluser")))
+    fxm = spec["fx"]["master"]
+    tex = spec["parts"]["texture"]
+    tex_kind = str(tex.get("type", "none")).lower()
+    tex_gain = float(tex.get("gain", 0.18))
+    labels = (video_seed, cue_id, cue.get("seed", ""))
 
-    cache = paths.cache_dir()
-    stem_dir = cache / "stems"
-    mix_dir = cache / "mix"
-    tmp_dir = cache / "tmp"
-    for d in (stem_dir, mix_dir, tmp_dir):
-        d.mkdir(parents=True, exist_ok=True)
-
-    # --- stems -------------------------------------------------------------
+    # --- stems and texture, all at once --------------------------------------
     aux_ok = backends.aux_available()
-    stem_files: list[tuple[str, Path, float]] = []  # (name, wav, gain)
-    stem_meta: dict[str, dict] = {}
-    cache_hits = 0
-
-    def render_gm(stem) -> tuple[str, Path, bool]:
-        """Render a stem through fluidsynth (cached). Returns (key, wav, hit)."""
-        midi_tmp = tmp_dir / f"{cue_id}-{stem.name}.mid"
-        midi_bytes = write_midi(
-            midi_tmp, stem.notes, comp.bpm,
-            program=stem.program, channel=stem.channel, tail_beats=8.0)
-        key = _h(paths.ENGINE_VERSION, "stem", midi_bytes, sf2,
-                 SYNTH_GAIN, round(stem.reverb, 4))
-        wav = stem_dir / f"{key}.wav"
-        if wav.exists():
-            return key, wav, True
-        raw = tmp_dir / f"{key}-raw.wav"
-        synth.render_midi(midi_tmp, sf2, raw, gain=SYNTH_GAIN)
-        if stem.reverb > 0.01:
-            synth.stem_reverb(raw, wav, stem.reverb)
-            raw.unlink(missing_ok=True)
-        else:
-            raw.replace(wav)
-        return key, wav, False
-
+    patches: dict[str, Path | None] = {}
     for stem in comp.stems:
         part = spec["parts"].get(stem.name, {})
         patch_name = str(part.get("aux_patch", "") or "")
-        patch_file = backends.resolve_patch(patch_name) if patch_name else None
-        use_aux = bool(patch_file) and aux_ok
-        if patch_name and not use_aux:
+        patch = backends.resolve_patch(patch_name) if patch_name else None
+        patches[stem.name] = patch if aux_ok else None
+        if patch_name and not patches[stem.name]:
             why = ("aux backend not installed" if not aux_ok
                    else f"patch '{patch_name}' not found in aux/patches/")
             warnings.append(
                 f"{stem.name}: aux_patch requested but {why}; "
                 f"using GM '{part.get('instrument', '?')}'")
 
-        if use_aux:
-            # The GM fallback render is the loudness reference: the aux stem
-            # is scaled to match it, so a part's `gain` means the same on
-            # both backends and a hot patch can't bury the rest of the mix.
-            gm_key, gm_wav, _ = render_gm(stem)
-            job = backends.build_job(
-                patch_name, stem.notes, comp.bpm,
-                duration_s=cue["duration"], tail_s=4.0,
-                is_drums=stem.is_drums)
-            key = _h(paths.ENGINE_VERSION, "aux-stem", job,
-                     patch_file.read_bytes(), round(stem.reverb, 4), gm_key)
-            wav = stem_dir / f"{key}.wav"
-            was_cached = wav.exists()
-            if was_cached:
-                cache_hits += 1
-            else:
-                raw = tmp_dir / f"{key}-raw.wav"
-                wet = tmp_dir / f"{key}-wet.wav"
-                backends.render_stem_aux(job, raw, tmp_dir)
-                if stem.reverb > 0.01:
-                    synth.stem_reverb(raw, wet, stem.reverb)
-                    raw.unlink(missing_ok=True)
-                else:
-                    raw.replace(wet)
-                x = audio.read_wav(wet)
-                g = audio.match_level_gain(x, audio.read_wav(gm_wav))
-                audio.write_wav(wav, x * g)
-                wet.unlink(missing_ok=True)
-        else:
-            key, wav, was_cached = render_gm(stem)
-            if was_cached:
-                cache_hits += 1
-        stem_files.append((stem.name, wav, stem.gain))
-        stem_meta[stem.name] = {
+    def render_stem(stem) -> tuple[Path, bool]:
+        patch = patches[stem.name]
+        if patch:
+            return _render_aux(stem, patch, comp.bpm, cue["duration"], sf2)
+        return _render_gm(stem, comp.bpm, sf2)
+
+    with ThreadPoolExecutor(len(comp.stems) + 1) as pool:
+        texture = None
+        if tex_kind in TEXTURE_KINDS and tex_gain > 0:
+            length = int((cue["duration"] + MIX_TAIL_S) * SR)
+            texture = pool.submit(_render_texture, tex_kind, length, labels)
+        rendered = list(pool.map(render_stem, comp.stems))
+        texture_file = texture.result() if texture else None
+
+    stem_files = [(s.name, wav, s.gain) for s, (wav, _) in zip(comp.stems, rendered)]
+    stem_meta = {
+        s.name: {
             "file": str(wav.relative_to(paths.build_dir())),
-            "notes": len(stem.notes), "gain": stem.gain,
-            "program": stem.program, "cached": was_cached,
-            "backend": "aux" if use_aux else "fluidsynth",
+            "notes": len(s.notes), "gain": s.gain,
+            "program": s.program, "cached": was_cached,
+            "backend": "aux" if patches[s.name] else "fluidsynth",
         }
+        for s, (wav, was_cached) in zip(comp.stems, rendered)
+    }
 
     # --- mix key covers everything downstream of the stems ------------------
-    fxm = spec["fx"]["master"]
-    tex = spec["parts"]["texture"]
+    lowpass_scale = float(spec["_derived"].get("lowpass_scale", 1.0))
     mix_params = {
         "stems": [(n, p.name, round(g, 4)) for n, p, g in stem_files],
         "fx": {k: round(float(v), 4) for k, v in fxm.items()},
-        "lowpass_scale": round(float(spec["_derived"].get("lowpass_scale", 1.0)), 4),
-        "texture": [tex.get("type", "none"), round(float(tex.get("gain", 0)), 4)],
+        "lowpass_scale": round(lowpass_scale, 4),
+        "texture": [tex_kind, round(tex_gain, 4)],
         "mix": spec["mix"], "bpm": comp.bpm, "duration": cue["duration"],
-        "seedbase": [video_seed, cue_id, cue.get("seed", "")],
+        "seedbase": list(labels),
     }
     mix_key = _h(paths.ENGINE_VERSION, "mix", json.dumps(mix_params, sort_keys=True))
-    final_wav = mix_dir / f"{mix_key}.wav"
-
-    if not final_wav.exists():
-        # mixdown
-        tail_s = 2.5
-        length = int((cue["duration"] + tail_s) * audio.SR)
-        pump = float(fxm.get("pump", 0.0))
-        env = audio.pump_envelope(length, comp.bpm, pump) if pump > 0.01 else None
-        mixed = np.zeros((length, 2), dtype=np.float32)
-        for name, wav, gain in stem_files:
-            x = audio.read_wav(wav)
-            n = min(length, x.shape[0])
-            seg = x[:n] * gain
-            if env is not None and name in PUMP_TARGETS:
-                seg = seg * env[:n]
-            mixed[:n] += seg
-
-        tex_kind = str(tex.get("type", "none"))
-        if tex_kind not in ("", "none"):
-            t = textures.render_texture(
-                tex_kind, length, (video_seed, cue_id, cue.get("seed", "")))
-            if t is not None:
-                # texture gain is RELATIVE to the music's level: gain g puts
-                # the texture's RMS at g times the music RMS (0.2 = -14 dB
-                # under the music), so quiet sparse genres aren't drowned
-                # and the dial means the same thing everywhere
-                g = float(tex.get("gain", 0.18))
-                music_rms = float(np.sqrt(np.mean(np.square(mixed))))
-                tex_rms = float(np.sqrt(np.mean(np.square(t))))
-                if tex_rms > 1e-9 and music_rms > 1e-6:
-                    mixed += t * min(g * music_rms / tex_rms, 0.5)
-
-        mixed = audio.saturate(mixed, float(fxm.get("saturation", 0.0)))
-        mixed = audio.wow_flutter(mixed, float(fxm.get("wow_flutter", 0.0)))
-        peak = float(np.max(np.abs(mixed))) if mixed.size else 0.0
-        if peak > 0.99:
-            mixed *= 0.99 / peak
-
-        premaster = tmp_dir / f"{mix_key}-pre.wav"
-        mastered = tmp_dir / f"{mix_key}-mast.wav"
-        audio.write_wav(premaster, mixed)
-        lp_eff = min(20000.0, max(500.0, float(fxm.get("lowpass_hz", 16000))
-                     * float(spec["_derived"].get("lowpass_scale", 1.0))))
-        synth.master_chain(
-            premaster, mastered,
-            highpass_hz=float(fxm.get("highpass_hz", 35)),
-            lowpass_hz=lp_eff,
-            reverb=float(fxm.get("reverb", 0.0)),
-            compress=float(fxm.get("compress", 0.0)),
-        )
-        x = audio.read_wav(mastered)
-        x = audio.trim_or_pad(x, cue["duration"], tail=tail_s - 0.5)
-        x = audio.normalize(x, float(spec["mix"].get("target_rms_db", -17.0)))
-        x = x * float(spec["mix"].get("master_gain", 0.9))
-        x = audio.fade(x, 0.01, 0.35)
-        audio.write_wav(final_wav, x)
-        premaster.unlink(missing_ok=True)
-        mastered.unlink(missing_ok=True)
+    final_wav = paths.cache_dir() / "mix" / f"{mix_key}.wav"
+    _cached(final_wav, lambda tmp: kernel.mix(
+        tmp,
+        [(wav, gain, name in PUMP_TARGETS) for name, wav, gain in stem_files],
+        (texture_file, tex_gain) if texture_file else None,
+        duration=cue["duration"],
+        bpm=comp.bpm,
+        pump=fxm.get("pump", 0.0),
+        saturation=fxm.get("saturation", 0.0),
+        wow_flutter=fxm.get("wow_flutter", 0.0),
+        highpass_hz=fxm.get("highpass_hz", 35),
+        lowpass_hz=min(20000.0, max(500.0, float(fxm.get("lowpass_hz", 16000))
+                                    * lowpass_scale)),
+        reverb=fxm.get("reverb", 0.0),
+        compress=fxm.get("compress", 0.0),
+        target_rms_db=spec["mix"].get("target_rms_db", -17.0),
+        master_gain=spec["mix"].get("master_gain", 0.9),
+    ))
 
     return {
         "video": video.get("title", ""),
@@ -216,7 +230,7 @@ def render_cue(video: dict, cue_id: str, live_overrides: dict | None = None,
         "soundfont": str(sf2),
         "warnings": warnings,
         "render_seconds": round(time.time() - t0, 2),
-        "stem_cache_hits": cache_hits,
+        "stem_cache_hits": sum(cached for _, cached in rendered),
     }
 
 
@@ -229,20 +243,30 @@ def render_video(video_name: str, cue_id: str | None = None,
     out = out_dir or (paths.build_dir() / _safe(title))
     out.mkdir(parents=True, exist_ok=True)
 
-    manifests = []
     cues = [c for c in video["cues"] if cue_id in (None, c.get("id"))]
     if not cues:
         raise KeyError(f"cue '{cue_id}' not found in video '{title}'")
-    for cue in cues:
-        cid = cue["id"]
-        progress(f"  rendering cue '{cid}' ...")
-        m = render_cue(video, cid)
-        dst = out / f"{_safe(cid)}.wav"
-        dst.write_bytes((paths.build_dir() / m["wav"]).read_bytes())
+
+    def render(cue: dict) -> dict:
+        m = render_cue(video, cue["id"])
+        dst = out / f"{_safe(cue['id'])}.wav"
+        # a new file, not an overwrite: ext4 flushes a replaced file to disk
+        # before returning, and an editor may still be reading the old one
+        dst.unlink(missing_ok=True)
+        shutil.copyfile(paths.build_dir() / m["wav"], dst)
         m["wav_out"] = str(dst)
-        manifests.append(m)
-        progress(f"    -> {out / (_safe(cid) + '.wav')}  "
-                 f"[{m['bpm']} bpm, {m['key']}, {m['render_seconds']}s render]")
+        return m
+
+    progress(f"  rendering {len(cues)} cue(s) ...")
+    with ThreadPoolExecutor(len(cues)) as pool:
+        # longest first: they decide when the whole video is done
+        futures = {c["id"]: pool.submit(render, c) for c in
+                   sorted(cues, key=lambda c: -float(c.get("duration", 60)))}
+        for f in as_completed(futures.values()):
+            m = f.result()
+            progress(f"    -> {m['wav_out']}  "
+                     f"[{m['bpm']} bpm, {m['key']}, {m['render_seconds']}s render]")
+    manifests = [futures[c["id"]].result() for c in cues]
     with open(out / "manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifests, f, indent=2)
     return manifests

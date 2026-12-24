@@ -24,13 +24,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 from . import paths
 from .constants import SR
 from .midi import Note
-from .synth import RenderError
+from .synth import RenderError, run_tool
 
 JOB_FORMAT = "orpheus-aux-stem"
 JOB_VERSION = 1
@@ -90,24 +89,15 @@ def build_job(patch: str, notes: list[Note], bpm: float,
     return json.dumps(job, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def render_stem_aux(job_bytes: bytes, out_wav: Path, work_dir: Path) -> None:
+def render_stem_aux(job_bytes: bytes, out_wav: Path) -> None:
     cmd = aux_render_cmd()
     if cmd is None:
         raise RenderError("aux backend not available (see docs/AUX.md)")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    out_wav.parent.mkdir(parents=True, exist_ok=True)
-    job_path = work_dir / "aux-job.json"
+    job_path = out_wav.with_suffix(".json")
     job_path.write_bytes(job_bytes)
     env = dict(os.environ)
     env["ORPHEUS_AUX_PATCH_DIR"] = str(patch_dir())
-    try:
-        proc = subprocess.run(
-            cmd + [str(job_path), str(out_wav)],
-            capture_output=True, text=True, timeout=600, env=env)
-    except subprocess.TimeoutExpired as e:
-        raise RenderError("aux renderer timed out") from e
-    if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-800:]
-        raise RenderError(f"aux renderer failed (exit {proc.returncode}):\n{tail}")
+    run_tool(cmd + [job_path, out_wav], "aux renderer", env=env)
     if not out_wav.exists() or out_wav.stat().st_size < 128:
         raise RenderError("aux renderer produced no audio")
+    job_path.unlink()

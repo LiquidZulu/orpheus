@@ -34,7 +34,9 @@
         packages = with pkgs; [
           python
           fluidsynth
-          sox
+          cargo # builds native/ on first use
+          rustc
+          stdenv.cc
           ffmpeg
           soundfont-fluid
           soundfont-generaluser-gs

@@ -32,9 +32,9 @@ def _vlq(n: int) -> bytes:
     return bytes(reversed(out))
 
 
-def write_midi(path, notes: list[Note], bpm: float, program: int = 0,
+def midi_bytes(notes: list[Note], bpm: float, program: int = 0,
                channel: int = 0, tail_beats: float = 0.0) -> bytes:
-    """Write a type-0 SMF. Returns the bytes written (for cache hashing)."""
+    """A type-0 SMF, as bytes (also what the stem cache is keyed on)."""
     events: list[tuple[int, int, bytes]] = []  # (tick, order, payload)
 
     def add(tick: int, order: int, payload: bytes) -> None:
@@ -73,11 +73,8 @@ def write_midi(path, notes: list[Note], bpm: float, program: int = 0,
         last_tick = tick
     track += _vlq(0) + b"\xff\x2f\x00"  # end of track
 
-    data = (
+    return (
         b"MThd" + (6).to_bytes(4, "big") + (0).to_bytes(2, "big")
         + (1).to_bytes(2, "big") + TICKS_PER_BEAT.to_bytes(2, "big")
         + b"MTrk" + len(track).to_bytes(4, "big") + bytes(track)
     )
-    with open(path, "wb") as f:
-        f.write(data)
-    return data

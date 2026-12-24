@@ -6,10 +6,12 @@ noise, every time, on every machine.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from . import rng as orng
-from .audio import SR
+from .constants import SR
 
 
 def _gen(seed_labels: tuple, name: str) -> np.random.Generator:
@@ -81,8 +83,6 @@ def rain(length: int, labels: tuple) -> np.ndarray:
 TEXTURES = {"vinyl": vinyl, "tape": tape, "rain": rain}
 
 
-def render_texture(kind: str, length: int, labels: tuple) -> np.ndarray | None:
-    fn = TEXTURES.get(str(kind).lower())
-    if fn is None:
-        return None
-    return fn(length, labels)
+def write_texture(kind: str, length: int, labels: tuple, path: Path) -> None:
+    """Render a texture to raw interleaved little-endian float32 stereo."""
+    TEXTURES[kind](length, labels).astype("<f4").tofile(path)
