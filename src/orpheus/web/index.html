@@ -22,7 +22,24 @@
   <section id="player-pane">
     <div id="now-playing">
       <div id="track-info">pick a cue, hit render</div>
-      <audio id="player" controls preload="auto"></audio>
+      <div id="transport">
+        <button id="play-btn" title="play / pause (space)" aria-label="Play">▶</button>
+        <span id="time">0:00 / 0:00</span>
+        <input type="range" id="volume" min="0" max="1" step="0.01" value="1"
+               title="volume" aria-label="Volume">
+      </div>
+      <div id="timeline" role="slider" tabindex="0" aria-label="Song position"
+           title="filled = rendered. Click to play from there; rendering follows.">
+        <canvas></canvas>
+      </div>
+      <div id="render-line">
+        <span id="rendered"></span>
+        <a id="download" hidden download>download WAV</a>
+      </div>
+      <div id="ratio" title="while rendering: blocks behind the playhead for every blocks ahead of it">
+        render behind <input type="number" id="ratio-back" min="0" max="20" step="1">
+        : ahead <input type="number" id="ratio-forward" min="0" max="20" step="1">
+      </div>
     </div>
     <div id="meta"></div>
     <div id="warnings"></div>
@@ -37,6 +54,7 @@
   <span>docs live in <code>genres/</code> and <code>videos/</code> — have an LLM write them: <code>orpheus prompt genre</code> / <code>orpheus prompt video</code></span>
 </footer>
 
+<script src="/player.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

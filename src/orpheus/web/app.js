@@ -10,7 +10,6 @@ const state = {
   overrides: {},   // dot-path -> value the user changed
   history: [],
   renderSeq: 0,
-  busy: false,
   pendingTimer: null,
 };
 
@@ -229,33 +228,134 @@ function scheduleRender() {
 async function render() {
   if (!state.video || !state.cue) return;
   const seq = ++state.renderSeq;
-  state.busy = true;
-  $("#render-btn").disabled = true;
   setStatus("rendering…", "busy");
-  const t0 = performance.now();
+  state.renderStart = performance.now();
+  // a new cue starts from the top; a tweaked one goes on where it is
+  const song = `${state.video}/${state.cue}`;
+  const fresh = song !== state.song;
   try {
-    const manifest = await api("/api/render", {
+    const take = await api("/api/render", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         video: state.video, cue: state.cue, overrides: nestedOverrides(),
+        playhead: fresh ? 0 : player.position, ...player.ratio,
       }),
     });
     if (seq !== state.renderSeq) return; // superseded by a newer render
-    const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    setStatus(`done in ${secs}s (${manifest.stem_cache_hits} cached stems)`);
-    showManifest(manifest);
-    pushHistory(manifest);
-    playUrl(manifest.audio_url);
-    showWarnings(manifest.warnings);
+    state.song = song;
+    if (player.finished) { player.finished = false; player.wantsPlay = true; }
+    player.load(take, fresh ? 0 : null);
+    showManifest(take);
+    pushHistory(take);
+    showWarnings(take.warnings);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
-  } finally {
-    if (seq === state.renderSeq) {
-      state.busy = false;
-      $("#render-btn").disabled = false;
-    }
   }
+}
+
+/* -------------------------------------------------------------- player */
+const player = new Player({
+  onchange: showPlayer,
+  onerror: (message) => setStatus("error: " + message, "err"),
+});
+
+function clock(s) {
+  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+}
+
+/* Everything that changes when a take progresses or the transport does. */
+function showPlayer() {
+  const deck = player.shown;
+  $("#play-btn").textContent = player.wantsPlay ? "⏸" : "▶";
+  $("#play-btn").setAttribute("aria-label", player.wantsPlay ? "Pause" : "Play");
+  if (!deck) return;
+  const ready = deck.progress.filter((p) => p === 1).length;
+  $("#rendered").textContent = deck.done ? "rendered"
+    : `${Math.floor(100 * ready / deck.count)}% rendered`
+      + (player.waiting ? " — waiting for the playhead" : "");
+  const link = $("#download");
+  link.hidden = !deck.done;
+  link.href = `/api/wav?take=${deck.info.take}`;
+  if (deck.done && state.renderStart) {
+    const secs = ((performance.now() - state.renderStart) / 1000).toFixed(1);
+    state.renderStart = null;
+    setStatus(`done in ${secs}s`);
+  }
+  drawTimeline();
+}
+
+function drawTimeline() {
+  const deck = player.shown;
+  const canvas = $("#timeline canvas");
+  const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+  const scale = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * scale)) canvas.width = Math.round(w * scale);
+  if (canvas.height !== Math.round(h * scale)) canvas.height = Math.round(h * scale);
+  const g = canvas.getContext("2d");
+  g.setTransform(scale, 0, 0, scale, 0, 0);
+  g.fillStyle = COLORS.empty;
+  g.fillRect(0, 0, w, h);
+  if (!deck) return;
+  const x = (seconds) => seconds / deck.duration * w;
+  deck.progress.forEach((p, i) => {
+    const left = x(i * deck.blockS);
+    const width = x(Math.min((i + 1) * deck.blockS, deck.duration)) - left;
+    g.fillStyle = p === 1 ? COLORS.ready : COLORS.partial;
+    const tall = p * h; // a block fills up as its stems finish
+    g.fillRect(left, h - tall, Math.max(1, width - 1), tall);
+  });
+  const at = x(Math.min(player.position, deck.duration));
+  g.fillStyle = COLORS.playhead;
+  g.fillRect(Math.min(at, w - 2), 0, 2, h);
+  $("#time").textContent = `${clock(player.position)} / ${clock(deck.duration)}`;
+  const slider = $("#timeline");
+  slider.setAttribute("aria-valuemin", 0);
+  slider.setAttribute("aria-valuemax", Math.round(deck.duration));
+  slider.setAttribute("aria-valuenow", Math.round(player.position));
+  slider.setAttribute("aria-valuetext", clock(player.position));
+}
+
+const COLORS = { empty: "#1c2330", partial: "#3b4a5c", ready: "#5fb3a1", playhead: "#e8a33d" };
+
+function setUpPlayer() {
+  $("#play-btn").addEventListener("click", () => player.toggle());
+
+  const timeline = $("#timeline");
+  const seekTo = (e) => {
+    const deck = player.shown;
+    if (!deck) return;
+    const box = timeline.getBoundingClientRect();
+    player.seek((e.clientX - box.left) / box.width * deck.duration);
+  };
+  timeline.addEventListener("pointerdown", seekTo);
+  timeline.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
+    if (step) { e.preventDefault(); player.seek(player.position + step); }
+  });
+
+  const volume = $("#volume");
+  volume.value = localStorage.getItem("volume") ?? 1;
+  const setVolume = () => {
+    player.volume = volume.value ** 2; // even steps to the ear
+    localStorage.setItem("volume", volume.value);
+  };
+  volume.addEventListener("input", setVolume);
+  setVolume();
+
+  for (const side of ["back", "forward"]) {
+    const input = $(`#ratio-${side}`);
+    input.value = localStorage.getItem(`ratio-${side}`) ?? player.ratio[side];
+    const set = () => {
+      player.ratio[side] = Math.max(0, +input.value || 0);
+      localStorage.setItem(`ratio-${side}`, player.ratio[side]);
+    };
+    input.addEventListener("change", set);
+    set();
+  }
+
+  const frame = () => { drawTimeline(); requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
 }
 
 function showManifest(m) {
@@ -269,17 +369,12 @@ function showManifest(m) {
     `sections: ${m.sections.map((s) => `${s.name}${s.letter ? "(" + s.letter + ")" : ""}×${s.bars / 4}`).join(" ")}`;
 }
 
-function playUrl(url) {
-  const player = $("#player");
-  player.src = url;
-  player.play().catch(() => {});
-}
-
 function pushHistory(m) {
   const diff = Object.entries(state.overrides)
     .map(([k, v]) => `${k.split(".").pop()}=${fmt(v)}`).join(" ") || "doc values";
+  state.history = state.history.filter((h) => h.take.take !== m.take);
   state.history.unshift({
-    url: m.audio_url, label: `${m.bpm}bpm ${m.key} — ${diff}`, key: m.mix_key,
+    take: m, song: state.song, label: `${m.bpm}bpm ${m.key} — ${diff}`,
   });
   state.history = state.history.slice(0, 10);
   const ol = $("#history");
@@ -289,7 +384,11 @@ function pushHistory(m) {
     li.textContent = h.label;
     li.classList.toggle("active", i === 0);
     li.addEventListener("click", () => {
-      playUrl(h.url);
+      state.renderSeq++; // a render still being planned must not take over
+      const same = h.song === state.song;
+      state.song = h.song;
+      showManifest(h.take);
+      player.recall(h.take, same ? null : 0);
       ol.querySelectorAll("li").forEach((x) => x.classList.remove("active"));
       li.classList.add("active");
     });
@@ -343,13 +442,13 @@ async function boot() {
     scheduleRender();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT") {
+    if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT" && e.target.tagName !== "BUTTON") {
       e.preventDefault();
-      const p = $("#player");
-      if (p.src) p.paused ? p.play() : p.pause();
+      player.toggle();
     }
   });
 
+  setUpPlayer();
   buildControls();
   if (videos.length) {
     fillSelect(cSel, cuesOf(videos[0]));

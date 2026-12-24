@@ -1,19 +1,36 @@
 """Localhost audition server: tweak dials, re-render, listen, save.
 
-Zero dependencies: stdlib http.server with a JSON API. A new render starts
-right away, even over one still running: the pipeline shares whatever they
-have in common through the content-addressed cache.
+Zero dependencies: stdlib http.server with a JSON API.
+
+  POST /api/render     {video, cue, overrides, playhead...} -> a take (takes.py),
+                       at once; its blocks render from the playhead outward
+  POST /api/playhead   {take, playhead, back, forward}: render from here instead
+  GET  /api/events     ?take=: progress and loudness, as server-sent events
+  GET  /api/block      ?take=&i=: a finished block, raw f32 stereo
+  GET  /api/wav        ?take=: the finished song
+
+Only the take last rendered or played is worked on.
 """
 
 from __future__ import annotations
 
 import json
-import re
+import shutil
+import tempfile
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-from . import gm, paths, pipeline, schema
+from . import backends, cache, gm, kernel, paths, schema
 from .composer.drums import STYLE_NAMES
+from .render import safe_name
+from .scheduler import Scheduler
+from .takes import Take
+
+scheduler = Scheduler()
+takes: dict[str, Take] = {}  # by id, for as long as the studio runs
+latest: dict[tuple[str, str], Take] = {}  # by video and cue
 
 # Declarative dial layout; the UI renders this generically. `path` is a
 # dot-path into live overrides ("" level = cue macro).
@@ -120,28 +137,26 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/":
             return self._static("index.html", "text/html")
-        if path in ("/app.js", "/style.css"):
+        if path in ("/app.js", "/player.js", "/style.css"):
             ctype = "text/javascript" if path.endswith(".js") else "text/css"
             return self._static(path.lstrip("/"), ctype)
         if path == "/api/catalog":
             return self._catalog()
         if path.startswith("/api/resolve"):
             return self._resolve()
-        if path.startswith("/audio/"):
-            return self._audio(path[len("/audio/"):])
+        if path in ("/api/events", "/api/block", "/api/wav"):
+            take = takes.get(self._query().get("take", ""))
+            if take is None:
+                return self.send_error(404)
+            return {"/api/events": self._events, "/api/block": self._block,
+                    "/api/wav": self._wav}[path](take)
         self.send_error(404)
 
     def _static(self, name: str, ctype: str):
         f = Path(__file__).parent / "web" / name
         if not f.exists():
             return self.send_error(404)
-        body = f.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send(f.read_bytes(), f"{ctype}; charset=utf-8")
 
     def _catalog(self):
         videos = {}
@@ -166,7 +181,6 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _query(self) -> dict:
-        from urllib.parse import parse_qs, urlparse
         q = parse_qs(urlparse(self.path).query)
         return {k: v[0] for k, v in q.items()}
 
@@ -181,42 +195,64 @@ class Handler(BaseHTTPRequestHandler):
             "spec": _strip_private(spec), "cue": cue, "warnings": warnings,
         })
 
-    def _audio(self, rel: str):
-        rel = rel.replace("\\", "/")
-        if ".." in rel.split("/"):
-            return self.send_error(400)
-        f = (paths.build_dir() / rel).resolve()
-        if not str(f).startswith(str(paths.build_dir().resolve())) or not f.exists():
+    def _events(self, take: Take):
+        """Progress until the take is done, fails, or the listener leaves."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        seen = -1
+        try:
+            while True:
+                error = take.error()
+                state = {"progress": take.progress(), "gain": take.gain(),
+                         "done": take.done, "error": str(error) if error else None}
+                self.wfile.write(f"data: {json.dumps(state)}\n\n".encode())
+                if take.done or error:
+                    return
+                seen = scheduler.wait(seen, timeout=10)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _block(self, take: Take):
+        i = int(self._query().get("i", -1))
+        if not 0 <= i < len(take.blocks) or not take.blocks[i].done:
             return self.send_error(404)
-        size = f.stat().st_size
-        ctype = "audio/wav"
-        rng_header = self.headers.get("Range")
-        start, end = 0, size - 1
-        status = 200
-        if rng_header:
-            m = re.match(r"bytes=(\d*)-(\d*)", rng_header)
-            if m:
-                if m.group(1):
-                    start = int(m.group(1))
-                if m.group(2):
-                    end = min(int(m.group(2)), end)
-                status = 206
-        left = max(0, end - start + 1)
-        self.send_response(status)
+        try:
+            data = take.blocks[i].target.read_bytes()[:-8]  # less its energy
+        except FileNotFoundError:
+            return self.send_error(410, "cache was cleared: render again")
+        self._send(data, "application/octet-stream")
+
+    def _wav(self, take: Take):
+        if not take.done:
+            return self.send_error(409, "still rendering")
+        name = safe_name(f"{take.info['video']}-{take.info['cue']}") + ".wav"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "take.wav"
+            take.export(out)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(out.stat().st_size))
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{name}"')
+            self.end_headers()
+            try:
+                with open(out, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _send(self, body: bytes, ctype: str):
+        self.send_response(200)
         self.send_header("Content-Type", ctype)
-        self.send_header("Accept-Ranges", "bytes")
-        if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.send_header("Content-Length", str(left))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         try:
-            with open(f, "rb") as src:
-                src.seek(start)
-                while left > 0 and (chunk := src.read(min(left, 1 << 20))):
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
+            self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            pass  # the player moved on to another render
+            pass  # the player moved on
 
     # ----------------------------------------------------------------- POST
     def do_POST(self):
@@ -227,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, {"error": "invalid JSON body"}, 400)
         if self.path == "/api/render":
             return self._render(payload)
+        if self.path == "/api/playhead":
+            return self._playhead(payload)
         if self.path == "/api/save":
             return self._save(payload)
         self.send_error(404)
@@ -235,13 +273,33 @@ class Handler(BaseHTTPRequestHandler):
         try:
             video = schema.load_video(payload["video"])
             overrides = payload.get("overrides") or {}
-            manifest = pipeline.render_cue(video, payload["cue"], overrides)
-            spec, cue, _ = schema.resolve_cue(video, payload["cue"], overrides)
-            manifest["audio_url"] = "/audio/" + manifest["wav"]
-            manifest["resolved"] = _strip_private(spec)
-            _json_response(self, manifest)
+            song = (payload["video"], payload["cue"])
+            take = Take(scheduler, video, payload["cue"], overrides,
+                        like=latest.get(song))
+            if take.id in takes and not takes[take.id].error():
+                take = takes[take.id]
+            takes[take.id] = latest[song] = take
+            self._work_on(take, payload)
+            _json_response(self, take.info)
         except Exception as e:
             _json_response(self, {"error": str(e)}, 500)
+
+    def _playhead(self, payload: dict):
+        take = takes.get(payload.get("take", ""))
+        if take is None:
+            return _json_response(self, {"error": "unknown take: render again"}, 404)
+        self._work_on(take, payload)
+        _json_response(self, {"ok": True})
+
+    def _work_on(self, take: Take, payload: dict):
+        if not scheduler.is_live(take) or not all(
+                b.target.exists() for b in take.blocks if b.done):
+            take.plan_again()
+        take.set_playhead(float(payload.get("playhead", 0)),
+                          back=float(payload.get("back", 1)),
+                          forward=float(payload.get("forward", 2)))
+        scheduler.focus([take])
+        threading.Thread(target=cache.prune, args=(take.folders(),), daemon=True).start()
 
     def _save(self, payload: dict):
         try:
@@ -268,8 +326,19 @@ class Handler(BaseHTTPRequestHandler):
             _json_response(self, {"error": str(e)}, 500)
 
 
+def _warm_up() -> None:
+    """Have the renderers ready by the first render."""
+    try:
+        kernel.build()
+        if backends.aux_available():
+            backends.renderer()
+    except Exception as e:
+        print(f"  warning: {e}")
+
+
 def serve(port: int = 7700) -> None:
     paths.build_dir().mkdir(parents=True, exist_ok=True)
+    threading.Thread(target=_warm_up, daemon=True).start()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"orpheus studio -> http://localhost:{port}")
     print("ctrl-c to stop")
