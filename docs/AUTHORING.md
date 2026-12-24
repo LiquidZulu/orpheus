@@ -259,6 +259,56 @@ healthy level and cut together cleanly. Only deviate for a genre whose
 character is genuinely quieter/denser (e.g. -17 for a sparse ambient
 piece, -13 for a wall-of-sound one).
 
+### Automation: settings that move
+
+For a cue where something has to happen *over time*: a filter that opens
+towards the payoff, energy that follows the script, a pad that wanders from side
+to side. It goes in a cue's `overrides`, since it is about that cue's seconds.
+Leave it out unless the cue calls for it; sections and `activation` already make
+a song build.
+
+```json
+"overrides": {
+  "automation": [
+    {"knob": "parts.arp.synth.brightness", "name": "the arp opens up",
+     "points": [{"at": 0, "value": 70, "ease": "smooth"},
+                {"at": "1:15", "value": 118, "ease": "hold"},
+                {"at": "1:30", "value": 80}]},
+    {"knob": "parts.pad.strip.pan", "name": "wandering pad",
+     "code": "const f = (t) => 0.6 * noise(t / 8)"}
+  ]
+}
+```
+
+- `knob`: the path of any numeric setting in this guide, such as `energy`,
+  `tension`, `brightness`, `tempo.min`, `parts.bass.gain`,
+  `parts.melody.density`, `parts.pad.strip.high_cut_hz`,
+  `parts.pad.strip.eq.0.db` (the first band), `parts.arp.synth.<knob>`,
+  `fx.master.reverb`, `mix.target_rms_db`. Not `duration`. One automation per knob.
+- `points`: `at` is in seconds, or `"1:30"`, or `"50%"` of the cue. `value` is what
+  the setting could be itself. Before the first point and after the last, the
+  value holds.
+- `ease` is how it gets from that point to the *next*: `linear`, `smooth` (slow at
+  both ends), `ease_in` (slow start), `ease_out` (slow end), `sharp_in`, `sharp_out`
+  (the same, more so), `hold` (stays, then jumps).
+- `code` instead of `points`: JavaScript that defines `f(t)`, from seconds to the
+  setting's value. In scope: `min`, `max` (the knob's range), `rest` (the value set in
+  the doc), `duration`, `bpm`, `beat(t)` (beats so far), `mix(a, b, x)`,
+  `clamp(x, lo, hi)`, `noise(x, seed)` (smooth, -1..1) and `Math`. No `Math.random`,
+  no `Date`: a song comes out the same every time. Good for what repeats: ducking on
+  the beat, slow waves.
+- `name`, `color` (`"#rrggbb"`) and `"muted": true` are for the person in the studio. A
+  muted one leaves the setting where the doc has it.
+- What the composer decides, it decides for a note, bar or chord at a time: `density`,
+  `octave`, `swing` and the like take effect from the next one. `energy` is still
+  multiplied by the section's share, so use `"energy_curve": "flat"` when the curve
+  should be all there is. The key never moves; `tension` may change the mode from
+  chord to chord.
+- `tempo.min` and `tempo.max`: move both to say exactly how fast. The song still ends
+  on its length.
+
+`parts.<name>.look` (`name`, `color`, `height`) likewise only labels a track in the studio.
+
 ---
 
 ## Translating a reference artist/genre into a doc

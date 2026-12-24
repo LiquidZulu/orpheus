@@ -58,7 +58,7 @@ with `ORPHEUS_AUX_PATCH_DIR` in the environment pointing at `aux/patches/`,
 and talks to it in lines of JSON. The renderer first prints
 
 ```json
-{"protocol": 3, "build": "<changes whenever its output might>"}
+{"protocol": 4, "build": "<changes whenever its output might>"}
 ```
 
 then answers requests for *sections* of stems, in any order, up to `n` at a
@@ -80,10 +80,13 @@ kit the GM percussion keys it plays (else `null`):
 
 ```json
 {"id": 8, "keys": null, "params": [
-  {"name": "harshness", "label": "harshness", "default": 0, "min": 0, "max": 1}]}
+  {"name": "harshness", "label": "harshness", "default": 0, "min": 0, "max": 1, "moves": true}]}
 ```
 
-A job may have `"params": {"harshness": 0.4}`: the knobs that were turned.
+A job may have `"params": {"harshness": 0.4}`: the knobs that were turned. And
+`"curves": {"brightness": [[0, 60], [441000, 110]]}`: those that move, as points of
+[frame, value] with straight lines between them. `"moves": false` in the description
+is for a knob that cannot do that.
 
 `job.json`:
 
@@ -146,7 +149,12 @@ A patch says what can be turned on it, where it uses it:
 s.saw().lpf(param("brightness", 92, 62, 125), 0.3)   // name, default, min, max
 ```
 
-In the patch that is just a number. The studio builds the patch's panel from
+In the patch that is just a number, and any arithmetic with it will do. It can still
+be automated: the renderer evaluates the patch at a few settings to see which
+constants the knob controls, and moves those while it plays. That fails only for a
+knob that changes how the patch is built (`for (let i = 0; i < param("voices", ...)`);
+and a value that a voice reads when it is struck, such as a kick's length, changes with
+the next hit. The studio builds the patch's panel from
 these calls, and docs set them under the part's `synth`. Shared names help
 (`harshness`, `brightness`, `attack`, `echo`), and are also how the studio finds
 knobs that make a picture together:

@@ -75,6 +75,19 @@ and numbers can be typed. You hear it as you turn.
 - **Pattern** (drums): what the style plays, to draw on. Drag to draw or erase.
 - **Song dials** below: vibe, tempo, harmony, master.
 
+**Automation: right-click any knob** (or a picture) to have it follow a curve over the
+song. The curve gets a lane under its track: click to add points, drag them (they go to
+the beat; with Shift, anywhere), right-click a line for how it gets from one point to
+the next, double-click a point to remove it. Turning an automated knob puts a point at
+the playhead. **M** mutes the lane, and the knob goes back to where you had set it.
+
+Switch a lane to *code* to write the curve as a JavaScript function instead: `f(t)`
+gets the seconds and returns the knob's value. The names it can use are listed beside
+it, `beat(t)` among them.
+
+**Names and colours:** right-click the box of a track or lane, or open it: name, colour
+and height are at the top.
+
 The history goes back to
 an earlier take, dials included. **Save to doc** writes your changes into the
 video JSON as cue `overrides`, so the CLI renders exactly what you heard, and an

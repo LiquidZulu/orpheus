@@ -59,6 +59,32 @@ The studio's player (`web/player.js`) schedules blocks on the audio clock and
 applies the same gain and limiter as `export` in `native/src/block.rs`; keep
 the two in step.
 
+## Automation
+
+`automation.py` turns each automated knob into a `Curve`: its value every 10 ms, from
+points and easings or from the JavaScript `f(t)` that `curve-runner.js` runs. From there
+on nobody needs to know which it was, and a setting is a number or a `Curve`:
+
+- the composer asks for settings at a bar (`Ctx.at`), so notes come out as if the knobs
+  stood there at that moment; `composer/clock.py` works out a moving tempo first;
+- soundfonts get new generator values every 128 frames, aux patches every 32;
+- the kernel gets the points around the piece it is making (`native/src/curve.rs`).
+
+A curve counts from the start of the song and a piece never sees where it was cut, so
+rendering in any order still holds. The doc keeps the knob's own value: muting an
+automation is leaving it out.
+
+`desk.knobs()` is the list of what can be automated: whatever has a knob in the studio.
+
+Code comes with docs, and docs travel, so it gets nothing but the language: a bare `vm`
+context, in a node process without permissions or environment. Keep both, since `vm` by
+itself is not a wall.
+
+In the page, `store.get(path)` is where a setting is at the playhead and
+`store.rest(path)` what it is set to; setting an automated one puts a point on its
+curve. Every knob and picture goes through these two, so none has to know about
+automation.
+
 ## Determinism
 
 - `rng.stream(*labels)` hashes label paths (video seed, cue id, cue seed,
@@ -116,6 +142,7 @@ server-sent events. `desk.py` describes the dials and tracks, and the page
   name in `takes.TEXTURE_KINDS`.
 - New dial: one entry in `desk.py` (path must exist in schema).
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).
+- New easing: `EASES` in `automation.py` and in `web/automation.js`.
 - New picture: for one setting, a `look` in `web/looks.js`; for several, a shape
   in `web/shapes.js` and an item naming them in `desk.py`. A setting should look
   like what it does; a plain knob is for what has no picture.
