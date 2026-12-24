@@ -2,7 +2,8 @@
 //!
 //!   orpheus-dsp levels section=<start>:<f32>
 //!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...]
-//!                     [stem=<trim>:<gain>:<reverb>:<pumped> [section=...]...]...
+//!                     [stem=<trim>:<gain>:<reverb>:<pumped> [low_cut_hz= high_cut_hz=
+//!                      drive= level= pan= width=] [section=...]...]...
 //!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
 //!
 //! Python composes and decides what to run (src/orpheus/takes.py). The same
@@ -18,7 +19,7 @@ mod wav;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use block::{Block, Stem};
+use block::{Block, Stem, Strip};
 use raw::Section;
 
 /// The only sample rate in the project (constants.SR on the Python side).
@@ -90,6 +91,7 @@ fn stem(value: &str) -> Result<Stem> {
         gain: number("stem", gain)?,
         reverb: number("stem", reverb)?,
         pumped: pumped == "1",
+        strip: Strip::default(),
         sections: Vec::new(),
     })
 }
@@ -101,6 +103,7 @@ fn block_options(args: &[String]) -> Result<Block> {
         frames: 0,
         end: 0,
         total: 0,
+        lead: 0,
         stems: Vec::new(),
         texture: None,
         bpm: 0.0,
@@ -120,11 +123,23 @@ fn block_options(args: &[String]) -> Result<Block> {
             "frames" => b.frames = value.parse()?,
             "end" => b.end = value.parse()?,
             "total" => b.total = value.parse()?,
+            "lead" => b.lead = value.parse()?,
             "threads" => b.threads = value.parse()?,
             "stem" => b.stems.push(stem(value)?),
             "section" => {
                 let stem = b.stems.last_mut().ok_or("section: must follow a stem")?;
                 stem.sections.push(Section::parse(value)?);
+            }
+            "low_cut_hz" | "high_cut_hz" | "drive" | "level" | "pan" | "width" => {
+                let strip = &mut b.stems.last_mut().ok_or("strip: must follow a stem")?.strip;
+                *match key {
+                    "low_cut_hz" => &mut strip.low_cut_hz,
+                    "high_cut_hz" => &mut strip.high_cut_hz,
+                    "drive" => &mut strip.drive,
+                    "level" => &mut strip.level,
+                    "pan" => &mut strip.pan,
+                    _ => &mut strip.width,
+                } = number(key, value)?;
             }
             "texture" => {
                 let (gain, path) = value.split_once(':').ok_or("texture: expected gain:path")?;

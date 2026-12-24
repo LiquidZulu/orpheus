@@ -14,6 +14,7 @@ import threading
 from array import array
 from collections import defaultdict
 from ctypes import POINTER, c_char_p, c_double, c_float, c_int, c_void_p
+from dataclasses import dataclass
 from pathlib import Path
 
 from .constants import SR
@@ -26,6 +27,42 @@ STEP = 64
 FLUID_WARN = 2  # a fluid_log_level
 
 Note = tuple[int, int, int, int]  # on, off (frames), pitch, velocity
+
+
+@dataclass(frozen=True)
+class Knob:
+    """A control on a soundfont instrument: an offset to one of its SF2
+    generators, `scale` units for each unit of the knob."""
+    name: str
+    default: float
+    min: float
+    max: float
+    generator: int
+    scale: float
+
+
+# Offsets, so 0 is always "as the instrument is". Times are in octaves.
+KNOBS = [
+    Knob("brightness", 0, -1, 1, 8, 4800),  # filter cutoff, cents
+    Knob("resonance", 0, 0, 1, 9, 240),  # filter Q, centibels
+    Knob("attack", 0, 0, 6, 34, 1200),  # volume envelope, timecents
+    Knob("decay", 0, -4, 4, 36, 1200),
+    Knob("release", 0, -4, 4, 38, 1200),
+    Knob("vibrato", 0, 0, 1, 6, 60),  # vibrato LFO to pitch, cents
+    Knob("detune", 0, -1, 1, 52, 100),  # fine tune, cents
+]
+
+Generators = tuple[tuple[int, float], ...]
+
+
+def generators(settings: dict) -> Generators:
+    """Knob settings as SF2 generator offsets, without those left alone."""
+    out = []
+    for k in KNOBS:
+        value = min(k.max, max(k.min, float(settings.get(k.name, k.default))))
+        if value != k.default:
+            out.append((k.generator, value * k.scale))
+    return tuple(out)
 
 
 class RenderError(RuntimeError):
@@ -52,7 +89,7 @@ class _SoundFont:
         lib.delete_fluid_synth(loader)
 
     def render(self, notes: list[Note], start: int, frames: int,
-               program: int, channel: int) -> array:
+               program: int, channel: int, gens: Generators = ()) -> array:
         # A new synth each time: one that has played before, even when reset,
         # rounds differently, and renders must repeat bit for bit. It is the
         # soundfont that takes long to load.
@@ -60,17 +97,19 @@ class _SoundFont:
         synth = lib.new_fluid_synth(self._settings)
         lib.fluid_synth_add_sfont(synth, self._font)
         try:
-            return self._play(synth, notes, start, frames, program, channel)
+            return self._play(synth, notes, start, frames, program, channel, gens)
         finally:
             lib.fluid_synth_remove_sfont(synth, self._font)
             lib.delete_fluid_synth(synth)
 
     def _play(self, synth: c_void_p, notes: list[Note], start: int, frames: int,
-              program: int, channel: int) -> array:
+              program: int, channel: int, gens: Generators) -> array:
         lib = self._lib
         lib.fluid_synth_program_reset(synth)
         if channel != 9:
             lib.fluid_synth_program_change(synth, channel, program)
+        for generator, offset in gens:
+            lib.fluid_synth_set_gen(synth, channel, generator, offset)
         # (step, offs before ons, pitch, velocity)
         events = [(on // STEP, 1, pitch, vel) for on, _, pitch, vel in notes]
         events += [(max(off // STEP, on // STEP + 1), 0, pitch, 0)
@@ -104,14 +143,14 @@ _idle_lock = threading.Lock()
 
 
 def render(sf2: Path, notes: list[Note], start: int, frames: int,
-           program: int, channel: int, out: Path) -> None:
+           program: int, channel: int, gens: Generators, out: Path) -> None:
     """Frames `start`.. of a stem, as raw f32 stereo. `notes` are those heard
     in them, however early they began."""
     with _idle_lock:
         font = _idle[sf2].pop() if _idle[sf2] else None
     font = font or _SoundFont(sf2)
     with open(out, "wb") as f:
-        font.render(notes, start, frames, program, channel).tofile(f)
+        font.render(notes, start, frames, program, channel, gens).tofile(f)
     with _idle_lock:
         _idle[sf2].append(font)
 
@@ -160,6 +199,7 @@ def _load_library() -> ctypes.CDLL:
             ("fluid_synth_program_reset", c_int, [p]),
             ("delete_fluid_synth", None, [p]),
             ("fluid_synth_program_change", c_int, [p, c_int, c_int]),
+            ("fluid_synth_set_gen", c_int, [p, c_int, c_int, c_float]),
             ("fluid_synth_noteon", c_int, [p, c_int, c_int, c_int]),
             ("fluid_synth_noteoff", c_int, [p, c_int, c_int]),
             ("fluid_synth_write_float", c_int,

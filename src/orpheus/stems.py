@@ -1,4 +1,4 @@
-"""Stems in sections: about 10 s each, rendered in any order.
+"""Stems in sections: about 6 s each, rendered in any order.
 
 A stem is cut where the fewest of its notes are sounding. Each section starts
 from silence a little early, so that whatever still rings at the cut is
@@ -16,13 +16,13 @@ from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
 
-SECTION_S = 10
+SECTION_S = 6
 FADE_FRAMES = 440  # overlap of neighbouring sections (block.rs SECTION_FADE)
-CUT_REACH_S = 3  # how far a cut may move to avoid sounding notes
+CUT_REACH_S = 2  # how far a cut may move to avoid sounding notes
 
 RELEASE_S = 8  # how long a note may ring after its end
 
-AUX_PREROLL_S = 5  # lets a section's envelopes and echoes settle
+AUX_PREROLL_S = 4  # lets a section's envelopes settle; patches ask for more (rings)
 ACTIVE_DB = 30.0  # quieter windows than this under the loudest count as rests
 
 
@@ -75,11 +75,14 @@ class GmStem(SectionedStem):
     backend = "fluidsynth"
     trim = 1.0
 
-    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, sf2: Path):
+    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, sf2: Path,
+                 knobs: dict):
         super().__init__(scheduler, stem, bpm, frames)
         self._sf2 = sf2
+        self._generators = synth.generators(knobs)
         self.key = digest(paths.ENGINE_VERSION, "gm", json.dumps(self.notes), frames,
-                          stem.program, stem.channel, sf2, synth.GAIN)
+                          stem.program, stem.channel, sf2, synth.GAIN,
+                          self._generators)
         self.plan()
 
     def plan(self) -> None:
@@ -98,7 +101,7 @@ class GmStem(SectionedStem):
         def make(tmp: Path) -> None:
             heard = [n for n in self.notes if n[0] < b and n[1] > a - RELEASE_S * SR]
             synth.render(self._sf2, heard, a, b - a, self.stem.program,
-                         self.stem.channel, tmp)
+                         self.stem.channel, self._generators, tmp)
         return make
 
     def levels(self) -> list[float]:
@@ -106,6 +109,10 @@ class GmStem(SectionedStem):
         if self._levels is None:
             self._levels = json.loads(self.measured.target.read_text())
         return self._levels
+
+    def usual_rms(self) -> float:
+        """How loud the stem is while it plays: what `drive` works around."""
+        return _active_rms(self.levels())
 
     def expected_energy(self, edges: list[int]) -> list[float]:
         """The stem's energy between each pair of frames: the busiest
@@ -126,28 +133,41 @@ class AuxStem(SectionedStem):
     Its GM fallback is the loudness reference: the aux stem is trimmed to
     match it, so a part's `gain` means the same on both backends and a hot
     patch can't bury the rest of the mix. Both are measured on one section,
-    the busiest, so the trim is known as soon as that one is rendered.
+    the busiest, so the trim is known as soon as that one is rendered. It is
+    always measured with the patch's own settings: turning a knob must be heard
+    for what it does, not be levelled out again.
     """
 
     backend = "aux"
 
     def __init__(self, scheduler: Scheduler, stem, bpm: float, duration: float,
-                 frames: int, patch: Path, gm: GmStem):
+                 frames: int, patch: Path, gm: GmStem, knobs: dict):
         super().__init__(scheduler, stem, bpm, frames)
         self._gm = gm
+        self._as_written = AuxStem(scheduler, stem, bpm, duration, frames, patch,
+                                   gm, {}) if knobs else self
         self._job = backends.build_job(patch.stem, stem.notes, bpm, duration_s=duration,
-                                       tail_s=4.0, is_drums=stem.is_drums)
+                                       tail_s=4.0, is_drums=stem.is_drums,
+                                       params=knobs)
         self.key = digest(paths.ENGINE_VERSION, "aux", self._job, patch.read_bytes(),
                           backends.renderer().build, gm.key)
         self.expected_energy = gm.expected_energy
+        self.usual_rms = gm.usual_rms
         self.plan()
 
     def plan(self) -> None:
-        self._gm.plan()
+        if self._as_written is self:
+            self._gm.plan()
+        else:
+            self._as_written.plan()
         folder = self.folder()
         self.sections = [
             self.scheduler.task(folder / f"{i:03d}.f32", self._renderer(folder, a, b - a))
             for i, (a, b) in enumerate(self.spans)]
+        if self._as_written is not self:
+            self.trimmed = self._as_written.trimmed
+            self._trim = None
+            return
         probe = self.sections[self.busiest]
 
         def measure(tmp: Path) -> None:
@@ -170,7 +190,7 @@ class AuxStem(SectionedStem):
         return make
 
     def folders(self) -> list[Path]:
-        return [self.folder(), self._gm.folder()]
+        return [self.folder(), self._as_written.folder(), self._gm.folder()]
 
     @property
     def trim(self) -> float:
@@ -179,12 +199,12 @@ class AuxStem(SectionedStem):
         return self._trim
 
     def needs(self, lo: int, hi: int) -> list[Task]:
-        # the trim first: every block waits for it
-        return [self.trimmed, *(self.sections[i] for i in self.overlapping(lo, hi))]
+        # these first: every block waits for them
+        return [self._gm.measured, self.trimmed, *(self.sections[i] for i in self.overlapping(lo, hi))]
 
 
 def _cuts(notes: list[tuple], frames: int) -> list[int]:
-    """Where to cut a stem: near every 10 s, where the fewest notes are
+    """Where to cut a stem: near every 6 s, where the fewest notes are
     sounding, just before one starts if possible. A cut through a held aux
     note would crossfade two different phases of it."""
     cuts = []

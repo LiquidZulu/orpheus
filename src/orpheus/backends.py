@@ -39,7 +39,7 @@ from .synth import RenderError
 
 JOB_FORMAT = "orpheus-aux-stem"
 JOB_VERSION = 1
-PROTOCOL = 2
+PROTOCOL = 3
 
 
 def aux_render_cmd() -> list[str] | None:
@@ -72,7 +72,8 @@ def resolve_patch(name: str) -> Path | None:
 
 
 def build_job(patch: str, notes: list[Note], bpm: float,
-              duration_s: float, tail_s: float, is_drums: bool) -> bytes:
+              duration_s: float, tail_s: float, is_drums: bool,
+              params: dict | None = None) -> bytes:
     """Serialize a render job. Stable key order => stable cache hashing."""
     job = {
         "format": JOB_FORMAT,
@@ -93,6 +94,8 @@ def build_job(patch: str, notes: list[Note], bpm: float,
             for n in sorted(notes, key=lambda n: (n.start, n.pitch))
         ],
     }
+    if params:
+        job["params"] = params
     return json.dumps(job, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -133,18 +136,25 @@ class AuxRenderer:
     def render(self, job: Path, start: int, frames: int, preroll: int,
                out: Path) -> None:
         """Frames `start`.. of a job, as raw f32 stereo. Blocks until done."""
+        self._ask(job=str(job), start=start, frames=frames, preroll=preroll,
+                  out=str(out))
+
+    def describe(self, patch: str) -> dict:
+        """A patch's knobs ("params") and, for a kit, the GM percussion keys it
+        plays ("keys", else None)."""
+        return self._ask(describe=patch)
+
+    def _ask(self, **request) -> dict:
         future: Future = Future()
         with self._lock:
             n = next(self._ids)
             self._waiting[n] = future
             try:
-                self._proc.stdin.write(json.dumps({
-                    "id": n, "job": str(job), "start": start, "frames": frames,
-                    "preroll": preroll, "out": str(out)}) + "\n")
+                self._proc.stdin.write(json.dumps({"id": n, **request}) + "\n")
             except OSError:
                 self._waiting.pop(n, None)
                 raise RenderError(f"the aux renderer died. {self._last_words()}") from None
-        future.result(timeout=600)
+        return future.result(timeout=600)
 
     def _read_replies(self) -> None:
         for line in self._proc.stdout:
@@ -154,7 +164,7 @@ class AuxRenderer:
             if "error" in reply:
                 future.set_exception(RenderError(f"aux patch: {reply['error']}"))
             else:
-                future.set_result(None)
+                future.set_result(reply)
         self._proc.wait()
         self._stderr.join(timeout=1)
         with self._lock:
@@ -181,3 +191,24 @@ def renderer() -> AuxRenderer:
         if _renderer is None or not _renderer.alive:
             _renderer = AuxRenderer()
         return _renderer
+
+
+_descriptions: dict[tuple[Path, int], dict] = {}
+
+
+def describe_patch(patch: Path) -> dict:
+    """AuxRenderer.describe, remembered until the patch file changes."""
+    key = (patch, patch.stat().st_mtime_ns)
+    if key not in _descriptions:
+        _descriptions[key] = renderer().describe(patch.stem)
+    return _descriptions[key]
+
+
+def patch_settings(patch: Path, knobs: dict) -> dict[str, float]:
+    """The settings among `knobs` that this patch has and that change it."""
+    out = {}
+    for p in describe_patch(patch)["params"]:
+        value = min(p["max"], max(p["min"], float(knobs.get(p["name"], p["default"]))))
+        if value != p["default"]:
+            out[p["name"]] = value
+    return out

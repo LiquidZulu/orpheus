@@ -1,6 +1,6 @@
 """A take: one render of one cue, made of blocks that finish in any order.
 
-The song is cut into fixed 10 s blocks, each mixed on its own from the stem
+The song is cut into blocks of a few seconds, each mixed on its own from the stem
 sections around it (stems.py, native/src/block.rs). What gets rendered never
 depends on the playhead, only when, so a take can be played while it renders
 and still ends up byte-identical.
@@ -34,17 +34,20 @@ TYPICAL_RATIO = 9.4
 PUMP_TARGETS = {"pad", "chords", "arp"}
 TEXTURE_KINDS = {"vinyl", "tape", "rain"}  # textures.TEXTURES, without importing numpy
 
-BLOCK_S = 10
+CHUNK_S = 2.0  # a block, unless the studio asks for another size
+CHUNK_LIMITS = (0.5, 30.0)
 TAIL_S = 2  # reverb rings out this long past the music
-LEAD_S = 6  # what a block hears before its start (block.rs LEAD)
-MARGIN_FRAMES = 128  # ... and past either edge (block.rs MARGIN)
+SETTLE_S = 2.0  # for the compressor and filters, at the start of a block
+MARGIN_FRAMES = 128  # what a block hears past its edges (block.rs MARGIN)
 
 
 class Take:
     def __init__(self, scheduler: Scheduler, video: dict, cue_id: str,
-                 live_overrides: dict | None = None, like: Take | None = None):
+                 live_overrides: dict | None = None, like: Take | None = None,
+                 chunk_s: float = CHUNK_S, solo: frozenset[str] = frozenset()):
         """`like`: an earlier take of the same cue, to judge loudness by until
-        this one is finished."""
+        this one is finished. `chunk_s`: the length of a block. `solo`: mix only
+        these parts, as loud as they are in the whole song."""
         self._scheduler = scheduler
         spec, cue, warnings = schema.resolve_cue(video, cue_id, live_overrides)
         video_seed = str(video.get("seed", video.get("title", "")))
@@ -52,6 +55,8 @@ class Take:
         sf2 = paths.resolve_soundfont(str(spec.get("soundfont", "generaluser")))
         self.end = int(cue["duration"] * SR)
         self.frames = self.end + TAIL_S * SR
+        chunk_s = min(CHUNK_LIMITS[1], max(CHUNK_LIMITS[0], chunk_s))
+        self.block_frames = int(chunk_s * SR)
         self.target_rms_db = float(spec["mix"].get("target_rms_db", -17.0))
         self.level = float(spec["mix"].get("master_gain", 0.9))
         self.set_playhead(0.0)
@@ -60,27 +65,42 @@ class Take:
         for stem in comp.stems:
             part = spec["parts"].get(stem.name, {})
             patch = _patch_for(stem.name, part, warnings)
-            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, sf2)
+            knobs = part.get("synth") or {}
+            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, sf2,
+                        {} if patch else knobs)
             self._stems.append(
                 AuxStem(scheduler, stem, comp.bpm, cue["duration"],
-                        self.frames + MARGIN_FRAMES, patch, gm)
+                        self.frames + MARGIN_FRAMES, patch, gm,
+                        backends.patch_settings(patch, knobs))
                 if patch else gm)
+        self._strips = {s.name: _strip(spec["parts"][s.name]) for s in comp.stems}
+        self._audible = [s for s in self._stems if not solo or s.stem.name in solo]
 
         self._mix = _mix_params(spec, comp.bpm)
         tex = spec["parts"]["texture"]
         self._texture_gain = float(tex.get("gain", 0.18))
         self._texture = _texture_task(
             scheduler, str(tex.get("type", "none")).lower(),
-            (video_seed, cue_id, cue.get("seed", ""))) if self._texture_gain > 0 else None
+            (video_seed, cue_id, cue.get("seed", ""))
+        ) if self._texture_gain > 0 and not solo else None
+        # Lead-in enough for both reverbs in a row to die away.
+        self._lead = int(SR * (SETTLE_S + _reverb_s(self._mix["reverb"] * 45, 60) + max(
+            (_reverb_s(s.stem.reverb * 70, 40 + s.stem.reverb * 50)
+             for s in self._audible), default=0.0)))
 
         self.blocks_key = digest(paths.ENGINE_VERSION, "blocks", json.dumps([
-            [s.key, s.stem.name, s.stem.gain, s.stem.reverb] for s in self._stems]),
-            json.dumps(self._mix, sort_keys=True), self.frames,
+            [s.key, s.stem.name, s.stem.gain, s.stem.reverb, self._strips[s.stem.name]]
+            for s in self._audible]),
+            json.dumps(self._mix, sort_keys=True), self.frames, self.block_frames,
             self._texture and [self._texture.target.name, self._texture_gain])
-        self.id = digest(self.blocks_key, self.target_rms_db, self.level)
+        # Alone, a part must not be brought up to the loudness of a whole song.
+        self._fixed_gain = like.gain() if solo and like else None
+        self.id = digest(self.blocks_key, self.target_rms_db, self.level,
+                         self._fixed_gain)
         self._energies: dict[int, float] = {}
+        self._expected_energies: list[float] | None = None
         ratio = like.loudness_ratio() if like else None
-        self._guess = (ratio, 3) if ratio else (TYPICAL_RATIO, 1)
+        self._guess = (ratio, 30) if ratio else (TYPICAL_RATIO, 10)
         self._make_blocks()
         cache.touch(self.folders())
 
@@ -105,14 +125,15 @@ class Take:
             "warnings": warnings,
             "sample_rate": SR,
             "frames": self.frames,
-            "block_frames": BLOCK_S * SR,
+            "block_frames": self.block_frames,
+            "solo": sorted(solo),
             "level": self.level,
         }
 
     # --- what to render next ------------------------------------------------
     def set_playhead(self, seconds: float, back: float = 1, forward: float = 2) -> None:
         """Render outward from here, `forward` blocks ahead for every `back` behind."""
-        block = int(max(0.0, seconds) // BLOCK_S)
+        block = int(max(0.0, seconds) * SR) // self.block_frames
         self._playhead = (block, max(0.0, back), max(0.0, forward))
 
     def wanted(self) -> Iterator[Task]:
@@ -123,16 +144,16 @@ class Take:
                 yield self.blocks[i]
 
     def _make_blocks(self) -> None:
-        self._edges = [*range(0, self.frames, BLOCK_S * SR), self.frames]
+        self._edges = [*range(0, self.frames, self.block_frames), self.frames]
         self.blocks = [self._block(i, a, b - a) for i, (a, b) in
                        enumerate(zip(self._edges, self._edges[1:]))]
 
     def _block(self, i: int, start: int, frames: int) -> Task:
-        lo = max(0, start - LEAD_S * SR - MARGIN_FRAMES)
+        lo = max(0, start - self._lead - MARGIN_FRAMES)
         hi = start + frames + MARGIN_FRAMES
 
         def needs() -> Iterator[Task]:
-            for s in self._stems:
+            for s in self._audible:
                 yield from s.needs(lo, hi)
             if self._texture:
                 yield self._texture
@@ -142,25 +163,34 @@ class Take:
             if self._texture:
                 texture = (self._texture.target, self._texture_gain * self._music_rms())
             kernel.block(
-                tmp, [self._source(s, lo, hi) for s in self._stems], texture,
+                tmp, [self._source(s, lo, hi) for s in self._audible], texture,
                 start=start, frames=frames, end=self.end, total=self.frames,
-                **self._mix)
+                lead=self._lead, **self._mix)
 
-        target = paths.cache_dir() / "blocks" / self.blocks_key / f"{i:03d}.f32"
+        target = paths.cache_dir() / "blocks" / self.blocks_key / f"{i:04d}.f32"
         return self._scheduler.task(target, make, needs)
 
-    @staticmethod
-    def _source(s: GmStem | AuxStem, lo: int, hi: int) -> kernel.Stem:
+    def _source(self, s: GmStem | AuxStem, lo: int, hi: int) -> kernel.Stem:
         return kernel.Stem(
             trim=s.trim, gain=s.stem.gain, reverb=s.stem.reverb,
             pumped=s.stem.name in PUMP_TARGETS,
+            strip=self._strip_of(s),
             sections=[s.audio(i) for i in s.overlapping(lo, hi)])
+
+    def _strip_of(self, s: GmStem | AuxStem) -> dict[str, float]:
+        strip = self._strips[s.stem.name]
+        return {**strip, "level": s.usual_rms()} if "drive" in strip else strip
 
     # --- loudness -----------------------------------------------------------
     def _expected(self) -> list[float]:
         """Each block's energy before mastering, judging by the notes and by
         one section of each stem: known before the song is mixed, and the
         same whatever order it renders in."""
+        if self._expected_energies is None:
+            self._expected_energies = self._judge_energies()
+        return self._expected_energies
+
+    def _judge_energies(self) -> list[float]:
         per_stem = [[s.stem.gain ** 2 * e for e in s.expected_energy(self._edges)]
                     for s in self._stems]
         return [sum(block) for block in zip(*per_stem)]
@@ -171,6 +201,8 @@ class Take:
     def gain(self) -> float | None:
         """The gain that brings the song to its target loudness. Until every
         block is measured, the rest are estimated; None before the first."""
+        if self._fixed_gain is not None:
+            return self._fixed_gain
         self._measure()
         if not self._energies:
             return None
@@ -191,9 +223,9 @@ class Take:
         except FileNotFoundError:  # blocks still cached, their stems not
             return measured * len(self.blocks) / len(self._energies)
         done = sum(expected[i] for i in self._energies)
-        # the blocks measured so far, and a guess that counts as `weight` more
-        ratio, weight = self._guess
-        weight *= sum(expected) / len(expected)
+        # the blocks measured so far, and a guess that counts as `seconds` more
+        ratio, seconds = self._guess
+        weight = sum(expected) * seconds * SR / self.frames
         if done + weight <= 0:
             return measured
         ratio = (measured + ratio * weight) / (done + weight)
@@ -260,6 +292,22 @@ def spread(start: int, count: int, back: float, forward: float) -> Iterator[int]
         else:
             yield behind
             behind, owed_behind = behind - 1, owed_behind + 1
+
+
+def _strip(part: dict) -> dict[str, float]:
+    """The strip controls that do something."""
+    return {k: v for k, v in part["strip"].items() if v != schema.STRIP[k][0]}
+
+
+def _reverb_s(reverberance: float, room: float) -> float:
+    """How long the kernel's reverb (fx.rs) takes to fall by 90 dB."""
+    if reverberance < 0.5:
+        return 0.0
+    a = -1 / math.log(1 - 0.3)
+    b = 100 / (math.log(1 - 0.98) * a + 1)
+    feedback = 1 - math.exp((reverberance - b) / (a * b))
+    longest = 1617 / SR * (room / 100 * 0.9 + 0.1)
+    return longest * math.log(10 ** (-90 / 20)) / math.log(feedback)
 
 
 def _energy(block: Path) -> float:

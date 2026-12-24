@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import paths, rng
+from .composer import grid
 
 GENRE_DEFAULTS: dict[str, Any] = {
     "orpheus": 1,
@@ -114,6 +115,14 @@ _PART_CLAMPS: dict[str, tuple[float, float]] = {
     "variation": (0.0, 1.0), "range": (5, 36), "span": (5, 24),
     "intensity": (0.05, 1.0), "fills": (0.0, 1.0),
 }
+# a part's channel strip: key -> (default, lowest, highest)
+STRIP: dict[str, tuple[float, float, float]] = {
+    "drive": (0.0, 0.0, 1.0),
+    "low_cut_hz": (0, 0, 2000),
+    "high_cut_hz": (20000, 200, 20000),
+    "pan": (0.0, -1.0, 1.0),
+    "width": (1.0, 0.0, 2.0),
+}
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -169,6 +178,7 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
         for key, (lo, hi) in _PART_CLAMPS.items():
             if key in part:
                 _clamp_path(spec, f"parts.{pname}.{key}", lo, hi, warnings)
+        _sanitize_sound(pname, part, warnings)
     t = spec.get("tempo", {})
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
@@ -179,6 +189,37 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
         spec["harmony"]["progressions"] = copy.deepcopy(
             GENRE_DEFAULTS["harmony"]["progressions"])
     return spec
+
+
+def _sanitize_sound(pname: str, part: dict, warnings: list[str]) -> None:
+    """`strip` complete and in range; `synth` a dict of numbers; a valid `grid`."""
+    given = part.get("strip")
+    given = given if isinstance(given, dict) else {}
+    for key in set(given) - set(STRIP):
+        warnings.append(f"parts.{pname}.strip: no control called '{key}'")
+    part["strip"] = {}
+    for key, (default, lo, hi) in STRIP.items():
+        v = given.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            warnings.append(f"parts.{pname}.strip.{key}: expected a number, got {v!r}")
+            v = default
+        part["strip"][key] = min(hi, max(lo, v))
+
+    synth = part.get("synth")
+    synth = synth if isinstance(synth, dict) else {}
+    part["synth"] = {}
+    for key, v in synth.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            warnings.append(f"parts.{pname}.synth.{key}: expected a number, got {v!r}")
+        else:
+            part["synth"][key] = v
+
+    if part.get("grid") is not None:
+        if isinstance(part["grid"], dict):
+            grid.parse(part["grid"], warnings)
+        else:
+            warnings.append(f"parts.{pname}.grid: expected an object of drum: steps")
+            part["grid"] = None
 
 
 def load_json(path: Path) -> dict:

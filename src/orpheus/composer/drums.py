@@ -4,12 +4,14 @@ Styles are 1-bar templates on a 16th grid: (instrument, beat, velocity,
 weight). A hit plays when its weight <= the part's intensity, so turning
 the intensity dial up gradually adds ghost notes, extra hats and
 syncopation instead of just getting louder. Fills appear at phrase ends.
+A `grid` in the part (grid.py) replaces the style's template.
 """
 
 from __future__ import annotations
 
 from .. import gm, rng
 from ..midi import Note
+from . import grid as grid_mod
 from .parts import BEATS_PER_BAR, Ctx, _active
 
 # (instrument, beat-in-bar, velocity 0-1, weight 0-1[plays if weight<=intensity])
@@ -89,14 +91,30 @@ _STYLES: dict[str, list[tuple[str, float, float, float]]] = {
 STYLE_NAMES = sorted(_STYLES) + ["none"]
 
 
+def style_grid(style: str, intensity: float) -> dict[str, str]:
+    """A style's pattern as a grid, to start drawing from."""
+    rows: grid_mod.Grid = {}
+    for inst, beat, vel, weight in _STYLES.get(style, []):
+        if weight <= intensity:
+            row = rows.setdefault(inst, [0.0] * grid_mod.STEPS)
+            row[round(beat * 4)] = vel
+    return grid_mod.write(rows)
+
+
+def scaled_intensity(spec: dict) -> float:
+    """The intensity dial after the cue's energy has had its say."""
+    return min(1.0, float(spec["parts"]["drums"].get("intensity", 0.7))
+               * float(spec["_derived"].get("drum_scale", 1.0)))
+
+
 def gen_drums(ctx: Ctx) -> list[Note]:
     part = ctx.spec["parts"]["drums"]
     style = str(part.get("style", "lofi_hiphop"))
     template = _STYLES.get(style)
     if template is None:
         template = _STYLES["lofi_hiphop"]
-    intensity = min(1.0, float(part.get("intensity", 0.7))
-                    * float(ctx.spec["_derived"].get("drum_scale", 1.0)))
+    drawn = _drawn_bars(part.get("grid"))
+    intensity = scaled_intensity(ctx.spec)
     fills = float(part.get("fills", 0.4))
     base_vel = float(part.get("velocity", 100)) if "velocity" in part else 100.0
     r = rng.stream(*ctx.base_labels, "drums")
@@ -119,7 +137,7 @@ def gen_drums(ctx: Ctx) -> list[Note]:
                 notes.append(Note(b0, 2.0, gm.DRUMS["crash"], round(base_vel * 0.6)))
             break
 
-        for inst, beat, vel, weight in template:
+        for inst, beat, vel, weight in drawn[bar % len(drawn)] if drawn else template:
             if weight > eff:
                 continue
             if is_fill_bar and beat >= 3.0 and inst.startswith(("hat", "shaker")):
@@ -129,7 +147,7 @@ def gen_drums(ctx: Ctx) -> list[Note]:
             notes.append(Note(t, 0.25, gm.DRUMS[inst],
                               min(127, max(1, round(base_vel * vel * jitter)))))
 
-        if phrase_start and eff > 0.5 and r.random() < 0.6:
+        if not drawn and phrase_start and eff > 0.5 and r.random() < 0.6:
             notes.append(Note(b0, 2.0, gm.DRUMS["crash"], round(base_vel * 0.55)))
 
         if is_fill_bar:
@@ -145,3 +163,15 @@ def gen_drums(ctx: Ctx) -> list[Note]:
                                       round(base_vel * (0.5 + 0.12 * k))))
                 k += 1
     return notes
+
+
+def _drawn_bars(rows: dict | None) -> list[list[tuple[str, float, float, float]]]:
+    """A drawn grid as one template per bar, where everything always plays."""
+    if not rows:
+        return []
+    grid = grid_mod.parse(rows)
+    length = max(map(len, grid.values()), default=0)
+    return [[(inst, step / 4, row[at + step], 0.0)
+             for inst, row in grid.items() for step in range(grid_mod.STEPS)
+             if row[at + step]]
+            for at in range(0, length, grid_mod.STEPS)]

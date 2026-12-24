@@ -3,7 +3,7 @@
 //!
 //! A block needs nothing but the stems around it, so a cue's blocks can be
 //! made in any order and at the same time. Everything with a memory (the
-//! reverbs, filters and compressor) starts `LEAD` early and has settled by
+//! reverbs, filters and compressor) starts `lead` early and has settled by
 //! the block's first sample; what is left of the difference to an unbroken
 //! render is about 90 dB down. Nothing here may depend on the rest of the
 //! cue: whole-cue loudness is a gain applied to finished blocks.
@@ -15,9 +15,6 @@ use crate::fx::{self, Biquad, Frame, Reverb};
 use crate::raw::Section;
 use crate::{par, raw, wav, Result, SR};
 
-/// How much of the cue before a block is rendered and thrown away.
-/// Python's takes.LEAD_S.
-const LEAD: usize = 6 * SR;
 /// Farthest that wow and flutter reach from a sample (at full amount: 102).
 /// Python's takes.MARGIN_FRAMES.
 const MARGIN: usize = 128;
@@ -37,8 +34,35 @@ pub struct Stem {
     pub gain: f64,
     pub reverb: f64,
     pub pumped: bool,
+    pub strip: Strip,
     /// Overlapping, in order.
     pub sections: Vec<Section>,
+}
+
+/// A stem's own tone controls. The defaults change nothing.
+pub struct Strip {
+    pub low_cut_hz: f64,
+    pub high_cut_hz: f64,
+    /// 0..1, and the level it works around: the stem's usual RMS.
+    pub drive: f64,
+    pub level: f64,
+    /// -1 (left) .. 1 (right).
+    pub pan: f64,
+    /// 0 is mono, 1 as recorded, 2 twice as wide.
+    pub width: f64,
+}
+
+impl Default for Strip {
+    fn default() -> Strip {
+        Strip {
+            low_cut_hz: 0.0,
+            high_cut_hz: 20000.0,
+            drive: 0.0,
+            level: 0.0,
+            pan: 0.0,
+            width: 1.0,
+        }
+    }
 }
 
 pub struct Block {
@@ -48,6 +72,9 @@ pub struct Block {
     /// Where the music ends, and where its reverb tail has faded out.
     pub end: usize,
     pub total: usize,
+    /// How much of the cue before the block is rendered and thrown away, for
+    /// everything with a memory to settle.
+    pub lead: usize,
     pub stems: Vec<Stem>,
     /// A loop, and its gain.
     pub texture: Option<(PathBuf, f64)>,
@@ -64,7 +91,7 @@ pub struct Block {
 
 /// Writes the block, followed by the sum of its squared samples.
 pub fn run(b: &Block) -> Result<()> {
-    let settle = b.start.saturating_sub(LEAD);
+    let settle = b.start.saturating_sub(b.lead);
     let from = settle.saturating_sub(MARGIN);
     let len = b.start + b.frames + MARGIN - from;
 
@@ -97,6 +124,7 @@ fn load(stem: &Stem, from: usize, len: usize) -> Result<Vec<Frame>> {
     let gain = (stem.trim * UNITY) as f32;
     let joined = join(&stem.sections, from, len)?;
     let mut data: Vec<Frame> = joined.iter().map(|f| f.map(|s| (s * gain) as i32)).collect();
+    stem.strip.apply(&mut data);
     if stem.reverb > 0.01 {
         let amount = stem.reverb.clamp(0.0, 1.0);
         fx::reverb(
@@ -110,6 +138,61 @@ fn load(stem: &Stem, from: usize, len: usize) -> Result<Vec<Frame>> {
         );
     }
     Ok(data)
+}
+
+impl Strip {
+    fn apply(&self, data: &mut [Frame]) {
+        if self.drive > 0.0 && self.level > 0.0 {
+            let shape = Drive::new(self.drive, self.level * UNITY);
+            for s in data.iter_mut().flatten() {
+                *s = shape.at(*s);
+            }
+        }
+        let low_cut = (self.low_cut_hz >= 10.0).then(|| Biquad::highpass(self.low_cut_hz));
+        let high_cut = (self.high_cut_hz < 19999.0).then(|| Biquad::lowpass(self.high_cut_hz));
+        for filter in [low_cut, high_cut].into_iter().flatten() {
+            fx::filter(data, filter, None);
+        }
+        if self.pan != 0.0 || self.width != 1.0 {
+            let pan = self.pan.clamp(-1.0, 1.0);
+            // constant power, and unity in the middle
+            let angle = (pan + 1.0) * PI / 4.0;
+            let (left, right) = (angle.cos() * 2f64.sqrt(), angle.sin() * 2f64.sqrt());
+            for f in data {
+                let mid = (f[0] as f64 + f[1] as f64) / 2.0;
+                let side = (f[0] as f64 - f[1] as f64) / 2.0 * self.width;
+                *f = [((mid + side) * left) as i32, ((mid - side) * right) as i32];
+            }
+        }
+    }
+}
+
+/// Saturation that keeps the stem about as loud as it was, so that `drive`
+/// changes its harshness and not its place in the mix.
+struct Drive {
+    push: f64,
+    scale: f64,
+}
+
+impl Drive {
+    fn new(amount: f64, level: f64) -> Drive {
+        // from barely touching the peaks to nearly square
+        let push = 0.3 * 40f64.powf(amount);
+        // the RMS of tanh(push * x) for noise-like x of RMS 1
+        let (mut power, mut weight) = (0.0, 0.0);
+        for i in -40..=40 {
+            let x = i as f64 / 10.0;
+            let p = (-x * x / 2.0).exp();
+            power += p * (push * x).tanh().powi(2);
+            weight += p;
+        }
+        Drive { push: push / level, scale: level / (power / weight).sqrt() }
+    }
+
+    #[inline(always)]
+    fn at(&self, s: i32) -> i32 {
+        ((s as f64 * self.push).tanh() * self.scale) as i32
+    }
 }
 
 /// Sections laid end to end, each fading into the next.

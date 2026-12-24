@@ -70,6 +70,7 @@ class Stem:
     gain: float
     reverb: float
     pumped: bool
+    strip: dict[str, float]  # Strip in block.rs
     sections: list[Section]
 
 
@@ -87,6 +88,7 @@ def block(out: Path, stems: list[Stem], texture: tuple[Path, float] | None,
     cmd += [f"{k}={v!r}" for k, v in params.items()]
     for s in stems:
         cmd.append(f"stem={s.trim!r}:{float(s.gain)!r}:{float(s.reverb)!r}:{int(s.pumped)}")
+        cmd += [f"{k}={float(v)!r}" for k, v in s.strip.items()]
         cmd += [f"section={section}" for section in s.sections]
     if texture is not None:
         path, gain = texture

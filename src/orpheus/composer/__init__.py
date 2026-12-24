@@ -300,7 +300,8 @@ def compose(spec: dict, cue: dict, video_seed: str) -> Composition:
         add_stem("arp", parts_mod.gen_arp(ctx), 4)
     if p["melody"].get("enabled"):
         add_stem("melody", melody_mod.gen_melody(ctx), 5)
-    if p["drums"].get("enabled") and p["drums"].get("style", "none") != "none":
+    if p["drums"].get("enabled") and (
+            p["drums"].get("grid") or p["drums"].get("style", "none") != "none"):
         add_stem("drums", drums_mod.gen_drums(ctx), 9, is_drums=True)
 
     return Composition(
