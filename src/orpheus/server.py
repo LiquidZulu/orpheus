@@ -249,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                     for k in list(overrides):
                         if k in MACRO_KEYS:
                             cue[k] = overrides.pop(k)
-                    cue["overrides"] = schema.deep_merge(
+                    cue["overrides"] = schema.merge_overrides(
                         cue.get("overrides") or {}, overrides)
                     break
             else:

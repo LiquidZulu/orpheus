@@ -34,15 +34,27 @@ const desk = {
     for (const path of Object.keys(store.base)) {
       if (path.startsWith(`parts.${track.name}.synth.`)) delete store.base[path];
     }
+    // the doc's settings are for the doc's synth
+    const { path } = track.source;
+    const docSound = (part.aux_patch || "") === ((path in store.overrides
+      ? store.overrides[path] : part.aux_patch) || "");
     for (const knob of track.knobs) {
-      const own = part.synth?.[knob.path.split(".").pop()];
-      store.base[knob.path] = own ?? knob.default;
+      const own = docSound && part.synth?.[knob.path.split(".").pop()];
+      store.base[knob.path] = typeof own === "number" ? own : knob.default;
     }
-    for (const item of [...track.source, ...track.strip, ...track.playing]) {
+    for (const item of [...track.strip, ...track.playing]) {
       store.base[item.path] = getPath(docSpec, item.path) ?? "";
     }
+    store.base[path] = part.aux_patch || "";
+    if (track.source.instrument) store.base[track.source.instrument] = part.instrument;
     store.base[`parts.${track.name}.enabled`] = !!part.enabled;
     if (track.pattern) store.base[track.pattern.path] = part.grid ?? null;
+  },
+
+  /* The synth a part played with when it was last rendered, "" for none. */
+  soundOf(name) {
+    const track = this.tracks.find((t) => t.name === name);
+    return track?.source.patches.includes(track.sound) ? track.sound : "";
   },
 
   addLane(track) {
@@ -201,7 +213,7 @@ const desk = {
         el("h1", { textContent: track.name },
           el("span", { className: "hint", textContent: "double-click a name to undo it" })),
         ...(track.pattern ? [pattern.element] : []),
-        controlGroup("Sound", [...track.source, ...track.knobs]),
+        controlGroup("Sound", [track.source, ...track.knobs]),
         controlGroup("Channel", track.strip),
         controlGroup("Playing", track.playing));
     }
@@ -304,9 +316,8 @@ const pattern = {
       this.paint(cell);
     });
     cell.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
+      if (e.key !== "Enter") return; // space plays, here as everywhere
       e.preventDefault();
-      e.stopPropagation(); // space here draws; it doesn't stop the music
       this.painting = { drum, value: this.row(drum)[i] === "." ? String(this.strength) : "." };
       this.paint(cell);
       this.finish();

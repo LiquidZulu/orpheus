@@ -87,15 +87,17 @@ function showUnsaved() {
   $("#save-btn").textContent = n ? `Save to doc (${n})` : "Save to doc";
 }
 
-store.onchange = (path) => {
-  // another synth has other knobs: drop what was set on the old one
-  const synth = path?.match(/^(parts\.\w+)\.(aux_patch|instrument)$/);
-  if (synth && path.endsWith("aux_patch")) {
+store.onchange = (paths = []) => {
+  for (const path of paths) {
+    // another synth has other knobs: drop what was set on the old one
+    const [, part] = path.match(/^(parts\.\w+)\.aux_patch$/) || [];
+    const sound = (store.get(path) || "");
+    if (!part || sound === desk.soundOf(part.split(".")[1])) continue;
     for (const p of Object.keys(store.overrides)) {
-      if (p.startsWith(`${synth[1]}.synth.`)) delete store.overrides[p];
+      if (p.startsWith(`${part}.synth.`)) delete store.overrides[p];
     }
   }
-  if (path?.endsWith(".enabled")) desk.tracks.forEach((t) => desk.refreshLane(t));
+  desk.tracks.forEach((t) => desk.refreshLane(t));
   showUnsaved();
   if (!$("#auto-render").checked) return;
   clearTimeout(state.pendingTimer);
@@ -161,7 +163,7 @@ async function showTake(take, song) {
 
 /* ------------------------------------------------------------- history */
 function pushHistory(take) {
-  const diff = Object.entries(store.overrides).map(describeChange);
+  const diff = Object.entries(store.overrides).map(describeChange).filter(Boolean);
   if (desk.solo.size) diff.unshift(`solo ${[...desk.solo].join(" + ")}`);
   state.history = state.history.filter((h) => h.take.take !== take.take);
   state.history.unshift({
@@ -178,7 +180,8 @@ function describeChange([path, value]) {
     || [null, "", path.split(".").pop()];
   if (rest === "grid") return value ? "drums drawn" : "drum style";
   if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
-  if (rest === "aux_patch") return `${part} ${value || "soundfont"}`;
+  if (rest === "aux_patch") return value ? `${part} ${value}` : "";
+  if (rest === "instrument") return `${part} ${value.replaceAll("_", " ")}`;
   return `${part} ${rest.replaceAll("_", " ")} ${fmt(value)}`.trim();
 }
 
@@ -324,7 +327,11 @@ function remembered(selector, key, fallback, apply) {
 
 function setUpPlayer() {
   $("#play-btn").addEventListener("click", () => player.toggle());
-  desk.onseek = (seconds) => player.seek(seconds);
+  desk.onseek = (seconds) => {
+    const { loop } = desk;
+    if (loop && (seconds < loop.start || seconds >= loop.end)) setLoop(null);
+    player.seek(seconds);
+  };
   desk.onloop = setLoop;
   $("#unloop").addEventListener("click", () => setLoop(null));
   desk.onsolo = render;
@@ -396,11 +403,19 @@ async function boot() {
     desk.show(desk.tracks, state.docSpec);
     store.onchange();
   });
-  document.addEventListener("keydown", (e) => {
-    const typing = e.target.matches("input:not([type=range]):not([type=checkbox]), select, button, summary");
-    if (e.key === "Escape") setLoop(null);
-    if (e.code === "Space" && !typing) { e.preventDefault(); player.toggle(); }
-  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setLoop(null); });
+  // Space plays and pauses wherever the focus is, before a menu or button can
+  // take it for itself. (They still have Enter.) Only a seed may contain one.
+  const isSpace = (e) => e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey
+    && !e.target.closest?.(".seedbox input");
+  for (const type of ["keydown", "keyup"]) { // buttons act on the way up
+    document.addEventListener(type, (e) => {
+      if (!isSpace(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (type === "keydown" && !e.repeat) player.toggle();
+    }, true);
+  }
 
   $("#controls").append(...catalog.controls.map((g) => controlGroup(g.group, g.items)));
   setUpPlayer();

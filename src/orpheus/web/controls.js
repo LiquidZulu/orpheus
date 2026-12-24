@@ -27,13 +27,18 @@ const store = {
   get(path) { return path in this.overrides ? this.overrides[path] : this.base[path]; },
   changed(path) { return path in this.overrides; },
 
-  set(path, value) {
-    if (same(value, this.base[path])) delete this.overrides[path];
-    else this.overrides[path] = value;
+  set(path, value) { this.setAll({ [path]: value }); },
+
+  /* Several at once, as one change. */
+  setAll(values) {
+    for (const [path, value] of Object.entries(values)) {
+      if (same(value, this.base[path])) delete this.overrides[path];
+      else this.overrides[path] = value;
+    }
+    this.onchange(Object.keys(values));
     refreshControls();
-    this.onchange(path);
   },
-  reset(path) { this.set(path, this.base[path]); },
+  reset(paths) { this.setAll(Object.fromEntries(paths.map((p) => [p, this.base[p]]))); },
 };
 
 function fmt(v) {
@@ -57,29 +62,31 @@ function scaleOf(item) {
   };
 }
 
-const refreshers = new WeakMap(); // a control's element -> how to show its value
+const refreshers = new WeakMap(); // a control's element -> { paths, show }
 
 function buildControl(item) {
   const wrap = el("div", { className: "ctl", dataset: { path: item.path } });
   const label = el("label", { textContent: item.label,
                               title: `${item.path}\ndouble-click: back to the doc's value` });
-  label.addEventListener("dblclick", () => store.reset(item.path));
+  const paths = [item.path, item.instrument].filter(Boolean);
+  label.addEventListener("dblclick", () => store.reset(paths));
   wrap.append(label);
-  const build = { slider: sliderControl, toggle: toggleControl, seed: seedControl }[item.type]
+  const build = { slider: sliderControl, toggle: toggleControl, seed: seedControl, sound: soundControl }[item.type]
     || menuControl;
   const { nodes, input, show } = build(item, (v) => store.set(item.path, v));
   input.id = `ctl-${item.path}`;
   label.htmlFor = input.id;
   wrap.append(...nodes);
-  refreshers.set(wrap, show);
+  refreshers.set(wrap, { paths, show });
   refreshControl(wrap);
   return wrap;
 }
 
 function refreshControl(wrap) {
   const { path } = wrap.dataset;
-  wrap.classList.toggle("changed", store.changed(path));
-  refreshers.get(wrap)(store.get(path), store.base[path]);
+  const { paths, show } = refreshers.get(wrap);
+  wrap.classList.toggle("changed", paths.some((p) => store.changed(p)));
+  show(store.get(path), store.base[path]);
 }
 
 function refreshControls() {
@@ -135,13 +142,38 @@ function seedControl(item, commit) {
   };
 }
 
+/* What a part sounds like. Picking an instrument also lets go of the synth,
+ * which would otherwise go on playing in its place. */
+function soundControl(item) {
+  const option = (kind) => (name) => el("option", { value: `${kind}:${name}`,
+    textContent: name.replaceAll("_", " ") });
+  const input = el("select", {},
+    ...(item.patches.length
+      ? [el("optgroup", { label: "Synths" }, ...item.patches.map(option("synth")))] : []),
+    ...(item.instrument
+      ? Object.entries(catalog.instruments).map(([label, names]) =>
+        el("optgroup", { label }, ...names.map(option("instrument"))))
+      : [el("option", { value: "instrument:", textContent: "soundfont kit" })]));
+  input.addEventListener("change", () => {
+    const [kind, name] = input.value.split(":");
+    // behind a synth, the instrument is only a stand-in: the doc's will do
+    const instrument = kind === "synth" ? store.base[item.instrument] : name;
+    store.setAll({ [item.path]: kind === "synth" ? name : "",
+                   ...(item.instrument && { [item.instrument]: instrument }) });
+  });
+  return {
+    nodes: [input], input,
+    show(patch) {
+      input.value = item.patches.includes(patch) ? `synth:${patch}`
+        : `instrument:${item.instrument ? store.get(item.instrument) : ""}`;
+    },
+  };
+}
+
 function menuControl(item, commit) {
-  const option = (value) => el("option", { value,
-    textContent: item.labels?.[value] ?? value.replaceAll("_", " ") });
-  const input = el("select", {}, ...(item.type === "instrument"
-    ? Object.entries(catalog.instruments).map(([label, names]) =>
-      el("optgroup", { label }, ...names.map(option)))
-    : (item.type === "soundfont" ? catalog.soundfonts : item.options).map(option)));
+  const options = item.type === "soundfont" ? catalog.soundfonts : item.options;
+  const input = el("select", {}, ...options.map((value) =>
+    el("option", { value, textContent: value.replaceAll("_", " ") })));
   input.addEventListener("change", () => commit(input.value));
   return { nodes: [input], input, show: (v) => { input.value = String(v ?? ""); } };
 }

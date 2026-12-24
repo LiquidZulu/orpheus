@@ -126,16 +126,14 @@ def _track(name: str, spec: dict) -> dict:
     return track
 
 
-def _source(name: str, base: str) -> list[dict]:
-    items = []
-    if backends.aux_available():
-        patches = sorted(p.stem for p in backends.patch_dir().glob("*.js"))
-        items.append({**_select(f"{base}.aux_patch", "Synth", ["", *patches]),
-                      "labels": {"": "(soundfont)"}})
-    if name != "drums":
-        items.append({"path": f"{base}.instrument", "label": "Instrument",
-                      "type": "instrument"})
-    return items
+def _source(name: str, base: str) -> dict:
+    """One menu for what a part sounds like: a synth, which is its `aux_patch`,
+    or else its `instrument`."""
+    patches = (sorted(p.stem for p in backends.patch_dir().glob("*.js"))
+               if backends.aux_available() else [])
+    return {"type": "sound", "label": "Sound", "path": f"{base}.aux_patch",
+            "instrument": None if name == "drums" else f"{base}.instrument",
+            "patches": patches}
 
 
 def _patch_knobs(base: str, about: dict) -> list[dict]:

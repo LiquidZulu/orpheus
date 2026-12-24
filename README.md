@@ -55,12 +55,13 @@ orpheus instruments              # all 128 instrument names + drum styles
 Pick a video + cue and listen. Playback starts as soon as the part under the
 playhead is rendered, usually within a second, and rendering spreads outward
 from there. Click anywhere in the tracks to jump, or drag to loop those bars
-(with Shift, exactly what you drag over; Esc stops looping). Change something
+(with Shift, exactly what you drag over); click outside the loop, or press Esc,
+to end it. Space plays and pauses. Change something
 while it plays and the music carries on, switching over at the same spot.
 
 - **Tracks:** a lane of notes per part. **M** turns a part off, **S** plays it
   alone (and then *download* gives you just that part). Click its box to open it.
-- **Sound:** pick the synth or instrument and turn its knobs, such as the
+- **Sound:** pick a synth or an instrument and turn its knobs, such as the
   harshness of a wave or the length of a kick. Every synth brings its own.
 - **Channel:** volume, reverb, drive, cuts, pan and width.
 - **Pattern** (drums): what the style plays, to draw on. Drag to draw or erase.

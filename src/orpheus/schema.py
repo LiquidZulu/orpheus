@@ -136,6 +136,19 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def merge_overrides(base: dict, override: dict) -> dict:
+    """deep_merge for docs: a part given another `aux_patch` also loses its
+    `synth` settings, which were for the knobs of the old one."""
+    base = copy.deepcopy(base)
+    parts = override.get("parts")
+    for name, part in (parts.items() if isinstance(parts, dict) else ()):
+        old = (base.get("parts") or {}).get(name)
+        if (isinstance(part, dict) and isinstance(old, dict) and "aux_patch" in part
+                and (part["aux_patch"] or "") != (old.get("aux_patch") or "")):
+            old.pop("synth", None)
+    return deep_merge(base, override)
+
+
 def _default_at(dotted: str) -> Any:
     node: Any = GENRE_DEFAULTS
     for p in dotted.split("."):
@@ -355,8 +368,8 @@ def resolve_cue(video: dict, cue_id: str,
     genre = load_genre(cue["genre"])
 
     spec = deep_merge(GENRE_DEFAULTS, genre)
-    spec = deep_merge(spec, cue.get("overrides") or {})
-    spec = deep_merge(spec, live)
+    spec = merge_overrides(spec, cue.get("overrides") or {})
+    spec = merge_overrides(spec, live)
     video_seed = str(video.get("seed", video.get("title", "")))
     spec = resolve_choices(spec, (video_seed, cue_id, cue.get("seed", "")))
     spec = _sanitize(spec, warnings)
