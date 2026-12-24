@@ -1,12 +1,13 @@
 """A take: one render of one cue, made of blocks that finish in any order.
 
-The song is cut into blocks of a few seconds, each mixed on its own from the stem
-sections around it (stems.py, native/src/block.rs). What gets rendered never
+The song is cut into blocks of a few seconds, each mixed on its own from the
+stems' tracks around it (stems.py, native/src/block.rs). What gets rendered never
 depends on the playhead, only when, so a take can be played while it renders
 and still ends up byte-identical.
 
     notes -> fluidsynth or aux -> sections -> trims (loudness of one section)
-    sections + trims + texture -> blocks -> loudness gain, on playback or export
+    sections + trim + a part's own effects -> its track
+    tracks + texture + master effects -> blocks -> loudness gain, on playback
 
 Everything is content-addressed under build/cache, so turning a dial redoes
 only what the dial touches.
@@ -25,7 +26,7 @@ from .composer import compose
 from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
-from .stems import AuxStem, GmStem
+from .stems import AuxStem, GmStem, Track, reverb_s
 
 # Block energy after mastering over `_expected`: the median of 45 takes. Their
 # spread is 1.5 dB, so it only steadies the first moments of playback.
@@ -76,25 +77,25 @@ class Take:
                         self.frames + MARGIN_FRAMES, patch, gm,
                         backends.patch_settings(patch, knobs))
                 if patch else gm)
-        self._strips = {s.name: _strip(spec["parts"][s.name]) for s in comp.stems}
-        self._audible = [s for s in self._stems if not solo or s.stem.name in solo]
+        self.tracks = {
+            s.stem.name: Track(s, spec["parts"][s.stem.name]["strip"], s.stem.reverb,
+                               self.frames + MARGIN_FRAMES)
+            for s in self._stems}
+        self._audible = [t for name, t in self.tracks.items() if not solo or name in solo]
 
         self._mix = _mix_params(spec, comp.bpm)
+        self._eq = [b for b in spec["fx"]["master"]["eq"] if b["db"]]
         tex = spec["parts"]["texture"]
         self._texture_gain = float(tex.get("gain", 0.18))
         self._texture = _texture_task(
             scheduler, str(tex.get("type", "none")).lower(),
             (video_seed, cue_id, cue.get("seed", ""))
         ) if self._texture_gain > 0 and not solo else None
-        # Lead-in enough for both reverbs in a row to die away.
-        self._lead = int(SR * (SETTLE_S + _reverb_s(self._mix["reverb"] * 45, 60) + max(
-            (_reverb_s(s.stem.reverb * 70, 40 + s.stem.reverb * 50)
-             for s in self._audible), default=0.0)))
+        self._lead = int(SR * (SETTLE_S + reverb_s(self._mix["reverb"] * 45, 60)))
 
         self.blocks_key = digest(paths.ENGINE_VERSION, "blocks", json.dumps([
-            [s.key, s.stem.name, s.stem.gain, s.stem.reverb, self._strips[s.stem.name]]
-            for s in self._audible]),
-            json.dumps(self._mix, sort_keys=True), self.frames, self.block_frames,
+            [t.key, t.name, t.source.stem.gain] for t in self._audible]),
+            json.dumps([self._mix, self._eq], sort_keys=True), self.frames, self.block_frames,
             self._texture and [self._texture.target.name, self._texture_gain])
         # Alone, a part must not be brought up to the loudness of a whole song.
         self._fixed_gain = like.gain() if solo and like else None
@@ -129,6 +130,7 @@ class Take:
             "sample_rate": SR,
             "frames": self.frames,
             "block_frames": self.block_frames,
+            "track_frames": Track.PIECE_S * SR,
             "solo": sorted(solo),
             "level": self.level,
         }
@@ -137,18 +139,27 @@ class Take:
     def set_playhead(self, seconds: float, back: float = 1, forward: float = 2,
                      loop: tuple[float, float] | None = None) -> None:
         """Render outward from here, `forward` blocks ahead for every `back`
-        behind; but first what `loop` (start, end) plays over and over."""
+        behind. A `loop` (start, end) comes before everything else, in the
+        order it plays."""
         def block(s: float) -> int:
             return int(max(0.0, s) * SR) // self.block_frames
 
         self._playhead = (block(seconds), max(0.0, back), max(0.0, forward))
-        self._loop = range(block(loop[0]), block(loop[1]) + 1) if loop else range(0)
+        self._loop: list[int] = []
+        if loop:
+            blocks = range(block(loop[0]), block(loop[1] - 1e-3) + 1)
+            at = min(max(self._playhead[0], blocks[0]), blocks[-1])
+            self._loop = [*range(at, blocks[-1] + 1), *range(blocks[0], at)]
 
     def wanted(self) -> Iterator[Task]:
-        """The unfinished blocks, most wanted first."""
+        """The unfinished blocks, most wanted first. While any of the loop is
+        missing, nothing else: other work would only slow it down."""
+        looped = [self.blocks[i] for i in self._loop if i < len(self.blocks)]
+        if not all(b.done for b in looped):
+            yield from (b for b in looped if not b.done)
+            return
         start, back, forward = self._playhead
-        order = spread(start, len(self.blocks), back, forward)
-        for i in sorted(order, key=lambda i: i not in self._loop):
+        for i in spread(start, len(self.blocks), back, forward):
             if not self.blocks[i].done:
                 yield self.blocks[i]
 
@@ -162,33 +173,25 @@ class Take:
         hi = start + frames + MARGIN_FRAMES
 
         def needs() -> Iterator[Task]:
-            for s in self._audible:
-                yield from s.needs(lo, hi)
+            for t in self._audible:
+                yield from (t.pieces[k] for k in t.overlapping(lo, hi))
             if self._texture:
                 yield self._texture
+                yield from (s.measured for s in self._stems)  # for its level
 
         def make(tmp: Path) -> None:
             texture = None
             if self._texture:
                 texture = (self._texture.target, self._texture_gain * self._music_rms())
             kernel.block(
-                tmp, [self._source(s, lo, hi) for s in self._audible], texture,
+                tmp, [(t.source.stem.gain, t.name in PUMP_TARGETS,
+                       [t.audio(k) for k in t.overlapping(lo, hi)])
+                      for t in self._audible], texture, self._eq,
                 start=start, frames=frames, end=self.end, total=self.frames,
                 lead=self._lead, **self._mix)
 
         target = paths.cache_dir() / "blocks" / self.blocks_key / f"{i:04d}.f32"
         return self._scheduler.task(target, make, needs)
-
-    def _source(self, s: GmStem | AuxStem, lo: int, hi: int) -> kernel.Stem:
-        return kernel.Stem(
-            trim=s.trim, gain=s.stem.gain, reverb=s.stem.reverb,
-            pumped=s.stem.name in PUMP_TARGETS,
-            strip=self._strip_of(s),
-            sections=[s.audio(i) for i in s.overlapping(lo, hi)])
-
-    def _strip_of(self, s: GmStem | AuxStem) -> dict[str, float]:
-        strip = self._strips[s.stem.name]
-        return {**strip, "level": s.usual_rms()} if "drive" in strip else strip
 
     # --- loudness -----------------------------------------------------------
     def _expected(self) -> list[float]:
@@ -260,6 +263,7 @@ class Take:
     def folders(self) -> list[Path]:
         """Everything in the cache this take is made of."""
         return [paths.cache_dir() / "blocks" / self.blocks_key,
+                *(t.folder() for t in self._audible),
                 *(f for s in self._stems for f in s.folders())]
 
     # --- progress and results -----------------------------------------------
@@ -278,6 +282,8 @@ class Take:
         """Look at what the cache still has: it may have been pruned."""
         for s in self._stems:
             s.plan()
+        for t in self.tracks.values():
+            t.plan()
         self._make_blocks()
         cache.touch(self.folders())
 
@@ -317,22 +323,6 @@ def _check_knobs(name: str, knobs: dict, patch: Path | None,
         if knob not in known:
             warnings.append(f"parts.{name}.synth: {patch.stem if patch else 'a soundfont'}"
                             f" has no '{knob}' (it has {', '.join(known) or 'no knobs'})")
-
-
-def _strip(part: dict) -> dict[str, float]:
-    """The strip controls that do something."""
-    return {k: v for k, v in part["strip"].items() if v != schema.STRIP[k][0]}
-
-
-def _reverb_s(reverberance: float, room: float) -> float:
-    """How long the kernel's reverb (fx.rs) takes to fall by 90 dB."""
-    if reverberance < 0.5:
-        return 0.0
-    a = -1 / math.log(1 - 0.3)
-    b = 100 / (math.log(1 - 0.98) * a + 1)
-    feedback = 1 - math.exp((reverberance - b) / (a * b))
-    longest = 1617 / SR * (room / 100 * 0.9 + 0.1)
-    return longest * math.log(10 ** (-90 / 20)) / math.log(feedback)
 
 
 def _energy(block: Path) -> float:

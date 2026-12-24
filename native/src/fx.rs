@@ -228,6 +228,53 @@ impl Biquad {
         }
     }
 
+    /// One band of an equalizer (the Audio EQ Cookbook's, by Robert
+    /// Bristow-Johnson). web/eq.js draws the same curves.
+    pub fn band(band: &Band) -> Biquad {
+        let a = 10f64.powf(band.db / 40.0);
+        let w0 = 2.0 * PI * band.hz / SR as f64;
+        let (cos, alpha) = (w0.cos(), w0.sin() / (2.0 * band.q));
+        let shelf = 2.0 * a.sqrt() * alpha;
+        let (b, a) = match band.shape {
+            Shape::Peak => (
+                [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a],
+                [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
+            ),
+            Shape::LowShelf => (
+                [
+                    a * ((a + 1.0) - (a - 1.0) * cos + shelf),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                    a * ((a + 1.0) - (a - 1.0) * cos - shelf),
+                ],
+                [
+                    (a + 1.0) + (a - 1.0) * cos + shelf,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                    (a + 1.0) + (a - 1.0) * cos - shelf,
+                ],
+            ),
+            Shape::HighShelf => (
+                [
+                    a * ((a + 1.0) + (a - 1.0) * cos + shelf),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                    a * ((a + 1.0) + (a - 1.0) * cos - shelf),
+                ],
+                [
+                    (a + 1.0) - (a - 1.0) * cos + shelf,
+                    2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                    (a + 1.0) - (a - 1.0) * cos - shelf,
+                ],
+            ),
+        };
+        Biquad {
+            b: b.map(|b| b / a[0]),
+            a: [a[1] / a[0], a[2] / a[0]],
+            x1: [0.0; 2],
+            x2: [0.0; 2],
+            y1: [0.0; 2],
+            y2: [0.0; 2],
+        }
+    }
+
     #[inline(always)]
     fn tick(&mut self, frame: Frame) -> Frame {
         let ([b0, b1, b2], [a1, a2]) = (self.b, self.a);
@@ -241,6 +288,19 @@ impl Biquad {
         self.y1 = y;
         y.map(round)
     }
+}
+
+pub enum Shape {
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+pub struct Band {
+    pub shape: Shape,
+    pub hz: f64,
+    pub db: f64,
+    pub q: f64,
 }
 
 /// Run the filters one after another over `data`.

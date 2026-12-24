@@ -2,7 +2,8 @@
 
 A stem is cut where the fewest of its notes are sounding. Each section starts
 from silence a little early, so that whatever still rings at the cut is
-there, and fades into the next one (native/src/block.rs).
+there, and fades into the next one (native/src/block.rs). A `Track` is a stem
+after its own effects, which is what gets mixed.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from . import backends, kernel, paths, synth
 from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
+from .schema import STRIP
 
 SECTION_S = 6
 FADE_FRAMES = 440  # overlap of neighbouring sections (block.rs SECTION_FADE)
@@ -166,6 +168,7 @@ class AuxStem(SectionedStem):
             for i, (a, b) in enumerate(self.spans)]
         if self._as_written is not self:
             self.trimmed = self._as_written.trimmed
+            self.measured = self._gm.measured
             self._trim = None
             return
         probe = self.sections[self.busiest]
@@ -176,6 +179,7 @@ class AuxStem(SectionedStem):
 
         self.trimmed = self.scheduler.task(
             folder / "trim", measure, lambda: [probe, self._gm.measured])
+        self.measured = self._gm.measured
         self._trim: float | None = None
 
     def _renderer(self, folder: Path, start: int, frames: int):
@@ -231,3 +235,66 @@ def _active_rms(levels: list[float]) -> float:
 
 def mean(xs: list[float]) -> float:
     return sum(xs) / len(xs) if xs else 0.0
+
+
+class Track:
+    """A stem with its own effects, ready to mix: in pieces that meet exactly.
+    Gain and pump belong to the mix, so changing them leaves this alone."""
+
+    PIECE_S = 6
+
+    def __init__(self, stem: GmStem | AuxStem, strip: dict, reverb: float, frames: int):
+        self.source = stem
+        self.name = stem.stem.name
+        self._reverb = reverb
+        self._frames = frames
+        self._eq = [b for b in strip["eq"] if b["db"]]
+        # those that do something
+        self._strip = {k: v for k, v in strip.items()
+                       if k in STRIP and v != STRIP[k][0]}
+        # enough for the filters and the reverb to settle
+        self._lead = int(SR * (0.3 + reverb_s(reverb * 70, 40 + reverb * 50)))
+        self.key = digest(paths.ENGINE_VERSION, "track", stem.key, reverb, frames,
+                          self.PIECE_S, json.dumps([self._strip, self._eq]))
+        self.plan()
+
+    def plan(self) -> None:
+        size = self.PIECE_S * SR
+        self.pieces = [self._piece(i, start, min(size, self._frames - start))
+                       for i, start in enumerate(range(0, self._frames, size))]
+
+    def folder(self) -> Path:
+        return paths.cache_dir() / "tracks" / self.key
+
+    def _piece(self, i: int, start: int, frames: int) -> Task:
+        lo, hi = max(0, start - self._lead), start + frames
+
+        def make(tmp: Path) -> None:
+            strip = dict(self._strip)
+            if "drive" in strip:
+                strip["level"] = self.source.usual_rms()
+            kernel.track(
+                tmp, [self.source.audio(k) for k in self.source.overlapping(lo, hi)],
+                strip, self._eq, start=start, frames=frames, lead=self._lead,
+                trim=self.source.trim, reverb=self._reverb)
+
+        return self.source.scheduler.task(self.folder() / f"{i:03d}.f32", make,
+                                          lambda: self.source.needs(lo, hi))
+
+    def overlapping(self, lo: int, hi: int) -> range:
+        size = self.PIECE_S * SR
+        return range(lo // size, min(len(self.pieces), (hi - 1) // size + 1))
+
+    def audio(self, i: int) -> kernel.Section:
+        return kernel.Section(i * self.PIECE_S * SR, self.pieces[i].target)
+
+
+def reverb_s(reverberance: float, room: float) -> float:
+    """How long the kernel's reverb (fx.rs) takes to fall by 90 dB."""
+    if reverberance < 0.5:
+        return 0.0
+    a = -1 / math.log(1 - 0.3)
+    b = 100 / (math.log(1 - 0.98) * a + 1)
+    feedback = 1 - math.exp((reverberance - b) / (a * b))
+    longest = 1617 / SR * (room / 100 * 0.9 + 0.1)
+    return longest * math.log(10 ** (-90 / 20)) / math.log(feedback)

@@ -1,9 +1,10 @@
 //! orpheus-dsp: everything orpheus does to samples, one small job per run.
 //!
 //!   orpheus-dsp levels section=<start>:<f32>
-//!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...]
-//!                     [stem=<trim>:<gain>:<reverb>:<pumped> [low_cut_hz= high_cut_hz=
-//!                      drive= level= pan= width=] [section=...]...]...
+//!   orpheus-dsp track out=<track.f32> start= frames= lead= trim= reverb= [eq=...]
+//!                     [low_cut_hz= high_cut_hz= drive= level= pan= width=] section=...
+//!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...] [eq=...]
+//!                     [channel=<gain>:<pumped> section=...]...
 //!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
 //!
 //! Python composes and decides what to run (src/orpheus/takes.py). The same
@@ -19,7 +20,8 @@ mod wav;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use block::{Block, Stem, Strip};
+use block::{Block, Channel, Strip, Track};
+use fx::{Band, Shape};
 use raw::Section;
 
 /// The only sample rate in the project (constants.SR on the Python side).
@@ -45,6 +47,7 @@ fn run(args: &[String]) -> Result<()> {
             Some(("section", section)) => levels::run(&Section::parse(section)?.path),
             _ => Err("levels: expected section=...".into()),
         },
+        [cmd, options @ ..] if cmd == "track" => block::track(&track_options(options)?),
         [cmd, options @ ..] if cmd == "block" => block::run(&block_options(options)?),
         [cmd, options @ ..] if cmd == "export" => {
             let (mut out, mut blocks) = (PathBuf::new(), Vec::new());
@@ -60,7 +63,9 @@ fn run(args: &[String]) -> Result<()> {
             }
             block::export(&out, &blocks, gain, level)
         }
-        _ => Err("usage: orpheus-dsp levels|block|export ... (see native/src/main.rs)".into()),
+        _ => {
+            Err("usage: orpheus-dsp levels|track|block|export ... (see native/src/main.rs)".into())
+        }
     }
 }
 
@@ -81,19 +86,68 @@ fn number(key: &str, value: &str) -> Result<f64> {
     }
 }
 
-fn stem(value: &str) -> Result<Stem> {
+/// `peak:<hz>:<db>:<q>`, or `low_shelf` or `high_shelf` for the first part.
+fn band(value: &str) -> Result<Band> {
     let parts: Vec<&str> = value.split(':').collect();
-    let [trim, gain, reverb, pumped] = parts[..] else {
-        return Err(format!("stem: expected trim:gain:reverb:pumped, got '{value}'").into());
+    let [shape, hz, db, q] = parts[..] else {
+        return Err(format!("eq: expected shape:hz:db:q, got '{value}'").into());
     };
-    Ok(Stem {
-        trim: number("stem", trim)?,
-        gain: number("stem", gain)?,
-        reverb: number("stem", reverb)?,
-        pumped: pumped == "1",
+    Ok(Band {
+        shape: match shape {
+            "peak" => Shape::Peak,
+            "low_shelf" => Shape::LowShelf,
+            "high_shelf" => Shape::HighShelf,
+            _ => return Err(format!("eq: no shape called '{shape}'").into()),
+        },
+        hz: number("eq", hz)?,
+        db: number("eq", db)?,
+        q: number("eq", q)?,
+    })
+}
+
+fn track_options(args: &[String]) -> Result<Track> {
+    let mut t = Track {
+        out: PathBuf::new(),
+        start: 0,
+        frames: 0,
+        lead: 0,
+        trim: 1.0,
+        reverb: 0.0,
         strip: Strip::default(),
         sections: Vec::new(),
-    })
+    };
+    for (key, value) in pairs(args)? {
+        match key {
+            "out" => t.out = value.into(),
+            "start" => t.start = value.parse()?,
+            "frames" => t.frames = value.parse()?,
+            "lead" => t.lead = value.parse()?,
+            "eq" => t.strip.eq.push(band(value)?),
+            "section" => t.sections.push(Section::parse(value)?),
+            _ => {
+                *match key {
+                    "trim" => &mut t.trim,
+                    "reverb" => &mut t.reverb,
+                    "low_cut_hz" => &mut t.strip.low_cut_hz,
+                    "high_cut_hz" => &mut t.strip.high_cut_hz,
+                    "drive" => &mut t.strip.drive,
+                    "level" => &mut t.strip.level,
+                    "pan" => &mut t.strip.pan,
+                    "width" => &mut t.strip.width,
+                    _ => return Err(unknown(key)),
+                } = number(key, value)?;
+            }
+        }
+    }
+    if t.out.as_os_str().is_empty() || t.frames == 0 {
+        return Err("track: out and frames are required".into());
+    }
+    Ok(t)
+}
+
+fn channel(value: &str) -> Result<Channel> {
+    let (gain, pumped) = value.split_once(':').ok_or("channel: expected gain:pumped")?;
+    Ok(Channel { gain: number("channel", gain)?, pumped: pumped == "1", pieces: Vec::new() })
 }
 
 fn block_options(args: &[String]) -> Result<Block> {
@@ -104,7 +158,8 @@ fn block_options(args: &[String]) -> Result<Block> {
         end: 0,
         total: 0,
         lead: 0,
-        stems: Vec::new(),
+        channels: Vec::new(),
+        eq: Vec::new(),
         texture: None,
         bpm: 0.0,
         pump: 0.0,
@@ -114,7 +169,6 @@ fn block_options(args: &[String]) -> Result<Block> {
         lowpass_hz: 16000.0,
         reverb: 0.0,
         compress: 0.0,
-        threads: 1,
     };
     for (key, value) in pairs(args)? {
         match key {
@@ -124,22 +178,11 @@ fn block_options(args: &[String]) -> Result<Block> {
             "end" => b.end = value.parse()?,
             "total" => b.total = value.parse()?,
             "lead" => b.lead = value.parse()?,
-            "threads" => b.threads = value.parse()?,
-            "stem" => b.stems.push(stem(value)?),
+            "eq" => b.eq.push(band(value)?),
+            "channel" => b.channels.push(channel(value)?),
             "section" => {
-                let stem = b.stems.last_mut().ok_or("section: must follow a stem")?;
-                stem.sections.push(Section::parse(value)?);
-            }
-            "low_cut_hz" | "high_cut_hz" | "drive" | "level" | "pan" | "width" => {
-                let strip = &mut b.stems.last_mut().ok_or("strip: must follow a stem")?.strip;
-                *match key {
-                    "low_cut_hz" => &mut strip.low_cut_hz,
-                    "high_cut_hz" => &mut strip.high_cut_hz,
-                    "drive" => &mut strip.drive,
-                    "level" => &mut strip.level,
-                    "pan" => &mut strip.pan,
-                    _ => &mut strip.width,
-                } = number(key, value)?;
+                let channel = b.channels.last_mut().ok_or("section: must follow a channel")?;
+                channel.pieces.push(Section::parse(value)?);
             }
             "texture" => {
                 let (gain, path) = value.split_once(':').ok_or("texture: expected gain:path")?;

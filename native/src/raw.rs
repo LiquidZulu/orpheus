@@ -44,13 +44,15 @@ impl Raw {
     }
 }
 
-/// Write the frames, then `trailer` as a little-endian f64.
-pub fn write(path: &Path, frames: &[[f32; 2]], trailer: f64) -> Result<()> {
+/// Write the frames, then `trailer`, if any, as a little-endian f64.
+pub fn write(path: &Path, frames: &[[f32; 2]], trailer: Option<f64>) -> Result<()> {
     let mut bytes = Vec::with_capacity(frames.len() * FRAME + 8);
     for [l, r] in frames {
         bytes.extend(l.to_le_bytes());
         bytes.extend(r.to_le_bytes());
     }
-    bytes.extend(trailer.to_le_bytes());
+    if let Some(trailer) = trailer {
+        bytes.extend(trailer.to_le_bytes());
+    }
     fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()).into())
 }

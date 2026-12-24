@@ -37,7 +37,7 @@ def prune(keep: Iterable[Path] = ()) -> None:
     try:
         keep = set(keep)
         entries = []
-        for kind in ("stems", "blocks"):
+        for kind in ("stems", "tracks", "blocks"):
             parent = paths.cache_dir() / kind
             for folder in parent.iterdir() if parent.is_dir() else ():
                 if folder.is_dir():

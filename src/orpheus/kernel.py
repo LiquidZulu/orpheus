@@ -18,8 +18,6 @@ from .synth import RenderError
 _build_lock = threading.Lock()
 _ready: Path | None = None
 
-BLOCK_THREADS = 3  # blocks already run side by side
-
 
 def build() -> Path:
     """The kernel's path, built first if it is missing or out of date."""
@@ -64,36 +62,40 @@ class Section:
         return f"{self.start}:{self.file}"
 
 
-@dataclass(frozen=True)
-class Stem:
-    trim: float
-    gain: float
-    reverb: float
-    pumped: bool
-    strip: dict[str, float]  # Strip in block.rs
-    sections: list[Section]
-
-
 def levels(section: Section) -> list[float]:
     """The mean square of each half second of a section."""
     out = _run([build(), "levels", f"section={section}"], "measuring loudness")
     return [float(v) for v in out.split()]
 
 
-def block(out: Path, stems: list[Stem], texture: tuple[Path, float] | None,
+def track(out: Path, sections: list[Section], strip: dict, eq: list[dict],
           **params: float) -> None:
-    """Mix and master one stretch of a song. `params` are the numeric fields
-    of `Block` in native/src/block.rs."""
-    cmd = [build(), "block", f"out={out}", f"threads={BLOCK_THREADS}"]
-    cmd += [f"{k}={v!r}" for k, v in params.items()]
-    for s in stems:
-        cmd.append(f"stem={s.trim!r}:{float(s.gain)!r}:{float(s.reverb)!r}:{int(s.pumped)}")
-        cmd += [f"{k}={float(v)!r}" for k, v in s.strip.items()]
-        cmd += [f"section={section}" for section in s.sections]
+    """A stretch of one stem with its own effects. `strip` and `params` are the
+    numeric fields of `Strip` and `Track` in native/src/block.rs."""
+    _run([build(), "track", f"out={out}", *_numbers(params), *_numbers(strip),
+          *_bands(eq), *(f"section={s}" for s in sections)], "track effects")
+
+
+def block(out: Path, channels: list[tuple[float, bool, list[Section]]],
+          texture: tuple[Path, float] | None, eq: list[dict], **params: float) -> None:
+    """Mix and master one stretch of a song from its tracks: (gain, pumped,
+    pieces). `params` are the numeric fields of `Block` in block.rs."""
+    cmd = [build(), "block", f"out={out}", *_numbers(params), *_bands(eq)]
+    for gain, pumped, pieces in channels:
+        cmd.append(f"channel={float(gain)!r}:{int(pumped)}")
+        cmd += [f"section={p}" for p in pieces]
     if texture is not None:
         path, gain = texture
         cmd.append(f"texture={gain!r}:{path}")
     _run(cmd, "mixing")
+
+
+def _numbers(values: dict[str, float]) -> list[str]:
+    return [f"{k}={v!r}" for k, v in values.items()]
+
+
+def _bands(eq: list[dict]) -> list[str]:
+    return [f"eq={b['type']}:{b['hz']!r}:{b['db']!r}:{b['q']!r}" for b in eq]
 
 
 def export(out: Path, blocks: list[Path], gain: float, level: float) -> None:

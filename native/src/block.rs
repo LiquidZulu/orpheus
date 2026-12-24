@@ -1,17 +1,18 @@
-//! `block`: one stretch of a cue, mixed and mastered. `export`: a cue's
-//! blocks to a finished WAV.
+//! `track`: a stretch of one stem with its own effects. `block`: a stretch of
+//! the cue, mixed from tracks and mastered. `export`: a cue's blocks to a
+//! finished WAV.
 //!
-//! A block needs nothing but the stems around it, so a cue's blocks can be
+//! Each needs nothing but what is around it one step before, so they can be
 //! made in any order and at the same time. Everything with a memory (the
 //! reverbs, filters and compressor) starts `lead` early and has settled by
-//! the block's first sample; what is left of the difference to an unbroken
+//! its first sample; what is left of the difference to an unbroken
 //! render is about 90 dB down. Nothing here may depend on the rest of the
 //! cue: whole-cue loudness is a gain applied to finished blocks.
 
 use std::f64::consts::PI;
 use std::path::PathBuf;
 
-use crate::fx::{self, Biquad, Frame, Reverb};
+use crate::fx::{self, Band, Biquad, Frame, Reverb};
 use crate::raw::Section;
 use crate::{par, raw, wav, Result, SR};
 
@@ -28,15 +29,29 @@ const PUMP_RELEASE_S: f32 = 0.09;
 const FADE_IN: usize = SR / 100;
 const FADE_OUT: usize = SR * 35 / 100;
 
-pub struct Stem {
+/// A stem's own channel: its sections joined, then tone controls and reverb.
+/// The result is a track, and mixing tracks is all a block has to do with
+/// stems, so a change to one stem leaves the others' work alone.
+pub struct Track {
+    pub out: PathBuf,
+    pub start: usize,
+    pub frames: usize,
+    /// As in `Block`.
+    pub lead: usize,
     /// Brings the stem to its reference loudness.
     pub trim: f64,
-    pub gain: f64,
     pub reverb: f64,
-    pub pumped: bool,
     pub strip: Strip,
     /// Overlapping, in order.
     pub sections: Vec<Section>,
+}
+
+/// A track in the mix.
+pub struct Channel {
+    pub gain: f64,
+    pub pumped: bool,
+    /// End to end, in order.
+    pub pieces: Vec<Section>,
 }
 
 /// A stem's own tone controls. The defaults change nothing.
@@ -50,6 +65,7 @@ pub struct Strip {
     pub pan: f64,
     /// 0 is mono, 1 as recorded, 2 twice as wide.
     pub width: f64,
+    pub eq: Vec<Band>,
 }
 
 impl Default for Strip {
@@ -61,6 +77,7 @@ impl Default for Strip {
             level: 0.0,
             pan: 0.0,
             width: 1.0,
+            eq: Vec::new(),
         }
     }
 }
@@ -75,18 +92,18 @@ pub struct Block {
     /// How much of the cue before the block is rendered and thrown away, for
     /// everything with a memory to settle.
     pub lead: usize,
-    pub stems: Vec<Stem>,
+    pub channels: Vec<Channel>,
     /// A loop, and its gain.
     pub texture: Option<(PathBuf, f64)>,
     pub bpm: f64,
     pub pump: f64,
     pub saturation: f64,
     pub wow_flutter: f64,
+    pub eq: Vec<Band>,
     pub highpass_hz: f64,
     pub lowpass_hz: f64,
     pub reverb: f64,
     pub compress: f64,
-    pub threads: usize,
 }
 
 /// Writes the block, followed by the sum of its squared samples.
@@ -95,16 +112,15 @@ pub fn run(b: &Block) -> Result<()> {
     let from = settle.saturating_sub(MARGIN);
     let len = b.start + b.frames + MARGIN - from;
 
-    let stems = par::map(b.stems.len(), b.threads, |i| load(&b.stems[i], from, len));
     let env = (b.pump > 0.01).then(|| pump_envelope(from, len, b.bpm, b.pump));
     let mut x = vec![[0f32; 2]; len];
-    for (stem, data) in b.stems.iter().zip(stems) {
-        let gain = (stem.gain / UNITY) as f32;
-        let env = env.as_ref().filter(|_| stem.pumped);
-        for (i, (o, s)) in x.iter_mut().zip(data?).enumerate() {
+    for channel in &b.channels {
+        let gain = channel.gain as f32;
+        let env = env.as_ref().filter(|_| channel.pumped);
+        for (i, (o, s)) in x.iter_mut().zip(join(&channel.pieces, from, len, 0)?).enumerate() {
             let g = env.map_or(gain, |e| gain * e[i]);
-            o[0] += s[0] as f32 * g;
-            o[1] += s[1] as f32 * g;
+            o[0] += s[0] * g;
+            o[1] += s[1] * g;
         }
     }
     if let Some((path, gain)) = &b.texture {
@@ -116,17 +132,18 @@ pub fn run(b: &Block) -> Result<()> {
     let mut out = master(&x, b).split_off(b.start - settle);
     fades(&mut out, b);
     let energy = out.iter().flatten().map(|s| (*s as f64).powi(2)).sum();
-    raw::write(&b.out, &out, energy)
+    raw::write(&b.out, &out, Some(energy))
 }
 
-/// A stem's frames from `from`, with its reverb, in `UNITY` integers.
-fn load(stem: &Stem, from: usize, len: usize) -> Result<Vec<Frame>> {
-    let gain = (stem.trim * UNITY) as f32;
-    let joined = join(&stem.sections, from, len)?;
+/// Writes the track's frames.
+pub fn track(t: &Track) -> Result<()> {
+    let from = t.start.saturating_sub(t.lead);
+    let gain = (t.trim * UNITY) as f32;
+    let joined = join(&t.sections, from, t.start + t.frames - from, SECTION_FADE)?;
     let mut data: Vec<Frame> = joined.iter().map(|f| f.map(|s| (s * gain) as i32)).collect();
-    stem.strip.apply(&mut data);
-    if stem.reverb > 0.01 {
-        let amount = stem.reverb.clamp(0.0, 1.0);
+    t.strip.apply(&mut data);
+    if t.reverb > 0.01 {
+        let amount = t.reverb.clamp(0.0, 1.0);
         fx::reverb(
             &mut data,
             &Reverb {
@@ -137,7 +154,11 @@ fn load(stem: &Stem, from: usize, len: usize) -> Result<Vec<Frame>> {
             },
         );
     }
-    Ok(data)
+    raw::write(&t.out, &to_float(&data[t.start - from..]), None)
+}
+
+fn to_float(data: &[Frame]) -> Vec<[f32; 2]> {
+    data.iter().map(|f| f.map(|s| (s as f64 / UNITY) as f32)).collect()
 }
 
 impl Strip {
@@ -150,7 +171,8 @@ impl Strip {
         }
         let low_cut = (self.low_cut_hz >= 10.0).then(|| Biquad::highpass(self.low_cut_hz));
         let high_cut = (self.high_cut_hz < 19999.0).then(|| Biquad::lowpass(self.high_cut_hz));
-        for filter in [low_cut, high_cut].into_iter().flatten() {
+        let bands = self.eq.iter().map(Biquad::band);
+        for filter in low_cut.into_iter().chain(bands).chain(high_cut) {
             fx::filter(data, filter, None);
         }
         if self.pan != 0.0 || self.width != 1.0 {
@@ -195,8 +217,9 @@ impl Drive {
     }
 }
 
-/// Sections laid end to end, each fading into the next.
-fn join(sections: &[Section], from: usize, len: usize) -> Result<Vec<[f32; 2]>> {
+/// Sections laid end to end, each fading into the next over the `overlap`
+/// they have, if any.
+fn join(sections: &[Section], from: usize, len: usize, overlap: usize) -> Result<Vec<[f32; 2]>> {
     let mut out = vec![[0f32; 2]; len];
     for section in sections {
         let file = raw::Raw::open(&section.path)?;
@@ -205,7 +228,10 @@ fn join(sections: &[Section], from: usize, len: usize) -> Result<Vec<[f32; 2]>> 
         if lo >= hi {
             continue;
         }
-        let fade = |distance: usize| ((distance as f32 + 0.5) / SECTION_FADE as f32).min(1.0);
+        let fade = |distance: usize| match overlap {
+            0 => 1.0,
+            _ => ((distance as f32 + 0.5) / overlap as f32).min(1.0),
+        };
         for (at, s) in (lo..hi).zip(file.read(lo - start, hi - lo)?) {
             // the song's first section has nothing to fade in from; its last
             // one fades past the end of the song
@@ -280,10 +306,13 @@ fn wow_flutter(
         .collect()
 }
 
-/// Highpass, lowpass, glue reverb and compression.
+/// Highpass, equalizer, lowpass, glue reverb and compression.
 fn master(x: &[[f32; 2]], b: &Block) -> Vec<[f32; 2]> {
     let mut data: Vec<Frame> = x.iter().map(|f| f.map(|s| (s as f64 * UNITY) as i32)).collect();
     let lowpass = (b.lowpass_hz < 19000.0).then(|| Biquad::lowpass(b.lowpass_hz));
+    for band in &b.eq {
+        fx::filter(&mut data, Biquad::band(band), None);
+    }
     fx::filter(&mut data, Biquad::highpass(b.highpass_hz), lowpass);
     if b.reverb > 0.001 {
         fx::reverb(
@@ -299,7 +328,7 @@ fn master(x: &[[f32; 2]], b: &Block) -> Vec<[f32; 2]> {
     if b.compress > 0.001 {
         fx::compand(&mut data, 8.0 * b.compress, UNITY);
     }
-    data.iter().map(|f| f.map(|s| (s as f64 / UNITY) as f32)).collect()
+    to_float(&data)
 }
 
 /// The cue's own fades, where the block touches them: in at the start, the

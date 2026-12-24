@@ -123,6 +123,11 @@ STRIP: dict[str, tuple[float, float, float]] = {
     "pan": (0.0, -1.0, 1.0),
     "width": (1.0, 0.0, 2.0),
 }
+# a band of an `eq`, in a part's strip or fx.master
+EQ_TYPES = ("peak", "low_shelf", "high_shelf")
+EQ_BAND: dict[str, tuple[float, float, float]] = {
+    "hz": (1000, 20, 20000), "db": (0.0, -24.0, 24.0), "q": (0.7, 0.1, 12.0)}
+EQ_MAX_BANDS = 8
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -184,6 +189,8 @@ def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
 def _sanitize(spec: dict, warnings: list[str]) -> dict:
     for dotted, (lo, hi) in _CLAMPS.items():
         _clamp_path(spec, dotted, lo, hi, warnings)
+    master = spec["fx"]["master"]
+    master["eq"] = _eq(master.get("eq"), "fx.master.eq", warnings)
     for pname, part in spec.get("parts", {}).items():
         if not isinstance(part, dict):
             warnings.append(f"parts.{pname}: expected an object; ignoring")
@@ -205,11 +212,37 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
     return spec
 
 
+def _eq(bands: Any, where: str, warnings: list[str]) -> list[dict]:
+    """An equalizer's bands, complete and in range."""
+    if bands is None:
+        return []
+    if not isinstance(bands, list) or not all(isinstance(b, dict) for b in bands):
+        warnings.append(f"{where}: expected a list of bands")
+        return []
+    if len(bands) > EQ_MAX_BANDS:
+        warnings.append(f"{where}: only the first {EQ_MAX_BANDS} bands are used")
+    out = []
+    for band in bands[:EQ_MAX_BANDS]:
+        shape = band.get("type", "peak")
+        if shape not in EQ_TYPES:
+            warnings.append(f"{where}: type is one of {', '.join(EQ_TYPES)}, not {shape!r}")
+            shape = "peak"
+        clean = {"type": shape}
+        for key, (default, lo, hi) in EQ_BAND.items():
+            v = band.get(key, default)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                warnings.append(f"{where}: {key}: expected a number, got {v!r}")
+                v = default
+            clean[key] = min(hi, max(lo, v))
+        out.append(clean)
+    return out
+
+
 def _sanitize_sound(pname: str, part: dict, warnings: list[str]) -> None:
     """`strip` complete and in range; `synth` a dict of numbers; a valid `grid`."""
     given = part.get("strip")
     given = given if isinstance(given, dict) else {}
-    for key in set(given) - set(STRIP):
+    for key in set(given) - set(STRIP) - {"eq"}:
         warnings.append(f"parts.{pname}.strip: no control called '{key}'")
     part["strip"] = {}
     for key, (default, lo, hi) in STRIP.items():
@@ -218,6 +251,7 @@ def _sanitize_sound(pname: str, part: dict, warnings: list[str]) -> None:
             warnings.append(f"parts.{pname}.strip.{key}: expected a number, got {v!r}")
             v = default
         part["strip"][key] = min(hi, max(lo, v))
+    part["strip"]["eq"] = _eq(given.get("eq"), f"parts.{pname}.strip.eq", warnings)
 
     synth = part.get("synth")
     synth = synth if isinstance(synth, dict) else {}
