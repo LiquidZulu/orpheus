@@ -53,11 +53,18 @@ orpheus instruments              # all 128 instrument names + drum styles
 ### The studio UI (`orpheus serve`)
 
 Pick a video + cue, turn dials (vibe, groove, harmony, instruments, mix,
-color), hit Render (or let auto-render do it) and listen. Stems are
-content-addressed and cached, so most dial changes re-render in a second
-or two. The history list lets you A/B takes. **Save to doc** writes your
-dial changes back into the video JSON as cue `overrides`, so renders from
-the CLI reproduce exactly what you heard.
+color) and listen. Playback starts as soon as the part under the playhead is
+rendered, usually within a second; the bar fills in as the rest follows,
+outward from the playhead. Click anywhere in it to jump there, and rendering
+follows. Turn a dial while it plays and the music carries on, switching over
+at the same spot when the new version is ready.
+
+**Render behind : ahead** sets how much is rendered before the playhead for
+what comes after it (1 : 2 unless you change it).
+
+The history list lets you A/B takes, and *download WAV* saves one. **Save to
+doc** writes your dial changes back into the video JSON as cue `overrides`, so
+renders from the CLI reproduce exactly what you heard.
 
 ### Writing docs with an LLM — start here
 
@@ -96,7 +103,8 @@ instead of GM soundfonts — real synth basses, synthesized drums, tape
 fx. Drop the renderer into `aux/` (gitignored) or set
 `ORPHEUS_AUX_RENDER`; genre docs opt in per-part with `aux_patch` and
 fall back to their GM `instrument` for everyone else. Contract and
-details: `docs/AUX.md`.
+details: `docs/AUX.md`. **After updating auxlang: `orpheus aux-build`**
+(`docs/MAINTENANCE.md`).
 
 ## Layout
 
@@ -107,6 +115,7 @@ soundfonts/    drop extra .sf2 files here, refer to them by filename
 src/orpheus/   the engine (pure python + numpy, zero pip deps)
 native/        the audio kernel (Rust, zero crates); builds itself on first use
 build/         rendered audio + cache (gitignored)
-docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans),
+docs/          MAINTENANCE.md (updating things), AUTHORING.md (for LLMs),
+               ARCHITECTURE.md (how it works),
                styles/ (per-artist styleguides behind genre docs)
 ```

@@ -21,17 +21,41 @@ composer.compose         bars/bpm chosen so the piece ends exactly on the
                          cue duration; sections from energy_curve; chord
                          timeline from seeded progression choice; per-part
                          note generation
-midi.midi_bytes          one type-0 SMF per stem, 480 tpb
-synth.render_midi        fluidsynth -ni (offline, reverb/chorus off)
-kernel.finish_stem       native: freeverb per stem; aux stems are also
-                         matched to their GM fallback's loudness
-textures.write_texture   numpy: seeded vinyl / tape / rain
-kernel.mix               native: gains, sidechain pump, texture,
-                         saturation, wow/flutter; highpass, lowpass, glue
-                         reverb, compand; RMS target, soft limit,
-                         exact-duration trim with reverb tail, fades
-                         → 24-bit WAV
+stems.py                 each stem in sections of about 10 s, cut where the
+                         fewest notes sound: libfluidsynth (synth.py), or
+                         the aux renderer (backends.py) plus a loudness trim
+takes.py                 the song in fixed 10 s blocks, each mixed from the
+                         sections around it by the native kernel: gains,
+                         reverb, sidechain pump, texture, saturation,
+                         wow/flutter, highpass, lowpass, glue reverb, compand
+scheduler.py             what to render next
+kernel.export            loudness gain, limiter -> 24-bit WAV
 ```
+
+## Rendering in any order
+
+Everything between the notes and the WAV is cut into pieces that need nothing
+but a few seconds of lead-in, so they render in parallel and in any order.
+Workers have no queue: a free one asks the current take for the block it
+wants most, which is the nearest unfinished one to the playhead, `forward`
+ahead for every `back` behind, and starts on whatever that block still needs.
+
+**A piece must never depend on when it was rendered, or on the rest of the
+song.** That is what keeps the result byte-identical whatever the playhead
+did. So anything that used to need the whole song is replaced:
+
+| Needs the whole song | Instead |
+|---|---|
+| normalizing to the target loudness | one gain, applied on playback and export; estimated until all blocks are measured |
+| scaling down by the peak | two bits of headroom between effects, then a limiter |
+| matching an aux stem's loudness | measured on its busiest section only |
+| texture level relative to the music | the music's level, judged from the notes and one section per stem |
+| filter, reverb and compressor memory | 6 s of lead-in per block |
+| an oscillator's phase | cuts between notes, and 10 ms crossfades |
+
+The studio's player (`web/player.js`) schedules blocks on the audio clock and
+applies the same gain and limiter as `export` in `native/src/block.rs`; keep
+the two in step.
 
 ## Determinism
 
@@ -40,43 +64,44 @@ kernel.mix               native: gains, sidechain pump, texture,
   harmony, etc. never share state, so re-rolling one leaves the rest
   untouched, and mix dials never affect notes.
 - Textures use seeded `numpy` PCG64 streams.
-- fluidsynth is deterministic for fixed inputs. So is the kernel, whatever
-  the number of cores: work is cut into fixed chunks and results are
-  combined in chunk order.
+- fluidsynth is deterministic only for a *fresh* synth: a reused one, even
+  after a reset, rounds differently. Every section gets a new one, sharing
+  the loaded soundfont.
 - The kernel's reverb, filters and compressor are ports of sox's, and
   `cargo test` in `native/` checks them bit for bit against hashes of real
   sox output.
 
 ## Performance
 
-Python decides what to render (about 2 ms per cue) and never touches a
-sample. All stems of a cue render concurrently, as do all cues of a video,
-limited to one process per core (`synth.run_tool`). The kernel spreads each
-mix over all cores.
+Python decides what to render and never touches a sample. The aux renderer
+stays running and fluidsynth's soundfont stays loaded, because starting either
+costs more than rendering a section.
 
-To find what is slow, time the subprocesses first: for genres with aux
-patches, nearly all the time is the aux renderer. When benchmarking file
-output, write to a fresh path: ext4 flushes a *replaced* file to disk before
-returning, which can cost more than the render.
+When benchmarking, look at a session, not a render: the disk only falls behind
+after about 8 GB, and different seeds stress different parts. And write to
+fresh paths: ext4 flushes a *replaced* file to disk before returning.
 
 ## Caching
 
 Content-addressed under `build/cache/`:
 
-- stem wavs keyed on (engine version, MIDI bytes, soundfont, synth gain,
-  stem reverb);
-- textures, raw float32, keyed on (kind, length, seeds);
-- final mixes keyed on (stem keys, mix/fx params, duration, bpm, texture).
+- `stems/<key>/`: sections, keyed on (engine version, notes, instrument and
+  soundfont, or job, patch and aux build);
+- `blocks/<key>/`: mixed blocks, keyed on (stem keys, gains, reverbs, mix fx,
+  texture, length), raw f32 with their energy at the end. Loudness is not in
+  the key: it is only a gain;
+- `textures/`: loops, keyed on (kind, seeds).
 
 Turning a mix dial re-uses every stem; changing the melody seed re-renders
-one stem. `rm -rf build/cache` is always safe.
+one. `cache.py` deletes what was used longest ago past `ORPHEUS_CACHE_GB`
+(default 4). `rm -rf build/cache` is always safe.
 
 ## Server
 
-`server.py` is a stdlib ThreadingHTTPServer bound to 127.0.0.1. Renders
-may overlap: a new one starts while an outdated one is still finishing, and
-a file both need is made once (`pipeline._cached`). The dial layout is a declarative `CONTROLS`
-table served to the frontend, so adding a dial = adding one dict entry.
+`server.py` is a stdlib ThreadingHTTPServer bound to 127.0.0.1; its docstring
+lists the API. Rendering a take returns at once, and progress arrives as
+server-sent events. The dial layout is a declarative `CONTROLS` table served
+to the frontend, so adding a dial = adding one dict entry.
 `POST /api/save` deep-merges live overrides into the cue's `overrides`
 (vibe macros to cue top-level) and rewrites the video JSON.
 
@@ -84,7 +109,7 @@ table served to the frontend, so adding a dial = adding one dict entry.
 
 - New drum style: one template dict in `composer/drums.py`.
 - New texture: one function in `textures.py` + registry entry, and its
-  name in `pipeline.TEXTURE_KINDS`.
+  name in `takes.TEXTURE_KINDS`.
 - New dial: one entry in `server.CONTROLS` (path must exist in schema).
 - New part behaviour: `composer/parts.py`, consume a new spec key with a
   default in `schema.GENRE_DEFAULTS`.
