@@ -132,6 +132,8 @@ one. `cache.py` deletes what was used longest ago past `ORPHEUS_CACHE_GB`
 lists the API. Rendering a take returns at once, and progress arrives as
 server-sent events. `desk.py` describes the dials and tracks, and the page
 (`web/controls.js`, `web/desk.js`) renders them generically.
+`web/edits.js` keeps unsaved changes and undo steps per song in localStorage; every
+finished change passes through `store.onchange`, which is where a step is made.
 `POST /api/save` deep-merges live overrides into the cue's `overrides`
 (vibe macros to cue top-level) and rewrites the video JSON.
 

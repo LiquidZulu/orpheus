@@ -88,6 +88,10 @@ it, `beat(t)` among them.
 **Names and colours:** right-click the box of a track or lane, or open it: name, colour
 and height are at the top.
 
+**Ctrl+Z** undoes and **Ctrl+Shift+Z** (or Ctrl+Y) redoes, up to 100 steps per song. The
+browser remembers them along with your unsaved changes, so a refresh loses nothing, and
+the address (`/video/cue#track`) brings you back to where you were.
+
 The history goes back to
 an earlier take, dials included. **Save to doc** writes your changes into the
 video JSON as cue `overrides`, so the CLI renders exactly what you heard, and an
