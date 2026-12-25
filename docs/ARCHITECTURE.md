@@ -67,7 +67,7 @@ depends only on the notes. It does move where oscillators start, so there is a t
 
 Switches for how the engine works, which hardly any song should need: `schema.TOGGLES`
 has their defaults, a cue's `toggles` those that were set (`{"skip_aux_silence": false}`), and
-the studio a folded list of them at the bottom of the side panel. They go through drafts, undo
+the studio a folded list of them in the side panel. They go through drafts, undo
 and *Save to doc* like other settings, and agents can `change` them as `toggles.<name>`. A
 song without them gets the defaults when it is loaded; its doc is only written to on
 save. Authors are told to leave them alone (docs/AUTHORING.md), and genres cannot set them.
