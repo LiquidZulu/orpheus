@@ -8,7 +8,9 @@
 "use strict";
 
 const MOODS = ["energy", "tension", "brightness"];
-const EDGE_STEP_S = 0.25; // by arrow key, where edges go exactly where put
+const EDGE_STEP_S = 0.25; // by arrow key, without snapping
+/* What a dragged edge goes to while sections may end anywhere, in beats. */
+const SNAPS = { "no snap": 0, "beat": 1, "half bar": 2, "bar": 4, "2 bars": 8, "4 bars": 16, "8 bars": 32 };
 
 const form = {
   own: [],        // those of the doc's form, from the server
@@ -57,16 +59,32 @@ const form = {
   /* ------------------------------------------------------------- edges */
   get exact() { return !!store.rest("toggles.exact_sections"); },
   get sections() { return this.preview || desk.sections; },
+  snap: "no snap", // remembered by the browser: it is about dragging, not the song
 
-  /* The sections with the edge before number `k` as near to `seconds` as it can be. */
-  moved(k, seconds) {
+  /* The nearest moment to put an edge, no less than `from` and no more than `to`;
+   * null if there is none. Counted from where the section before it begins, so that
+   * with "4 bars" that one gets whole phrases. */
+  snapped(seconds, start, from, to, free) {
+    const by = free ? 0 : SNAPS[this.snap];
+    if (from > to) return null;
+    if (!by) return clamp(seconds, from, to);
+    const first = desk.beatAt(start);
+    const steps = (s) => (desk.beatAt(s) - first) / by;
+    const [least, most] = [Math.ceil(steps(from) - 1e-3), Math.floor(steps(to) + 1e-3)];
+    return least > most ? null : desk.secondsAt(first + by * clamp(Math.round(steps(seconds)), least, most));
+  },
+
+  /* The sections with the edge before number `k` as near to `seconds` as it can be;
+   * `free` of snapping, if that is a choice. */
+  moved(k, seconds, free = false) {
     const list = desk.sections.map((s) => ({ ...s }));
     const [a, b] = [list[k - 1], list[k]];
     const last = b.start + b.length;
     if (this.exact) {
       const least = 240 / desk.bpm; // a bar
-      if (last - a.start < 2 * least) return null;
-      b.start = clamp(seconds, a.start + least, last - least);
+      const at = this.snapped(seconds, a.start, a.start + least, last - least, free);
+      if (at === null) return null;
+      b.start = at;
     } else {
       const [from, to] = [a.bar + PHRASE, b.bar + b.bars - PHRASE];
       if (from > to) return null;
@@ -122,12 +140,14 @@ const form = {
     const k = desk.sections.findIndex((s) => s.index === i);
     const s = desk.sections[k];
     if (!s) return;
+    const least = 240 / desk.bpm;
+    const free = this.exact ? this.snapped(seconds, s.start, s.start + least, s.start + s.length - least) : 0;
+    if (free === null || (!this.exact && s.bars < 2 * PHRASE)) return setStatus("too short to split" + (this.exact && SNAPS[this.snap] ? " at this snap" : ""));
     const list = desk.sections.flatMap((o, n) => (n === k ? [{ ...o, length: 0, bars: 0 }, { ...o }] : [o]));
     // the edge goes between two that share what the one had
     const [at, bar] = this.exact
-      ? [clamp(seconds, s.start + 240 / desk.bpm, s.start + s.length - 240 / desk.bpm)]
+      ? [free]
       : (() => { const b = clamp(Math.round(desk.beatAt(seconds) / 4 / PHRASE) * PHRASE, s.bar + PHRASE, s.bar + s.bars - PHRASE); return [desk.secondsAt(4 * b), b]; })();
-    if (s.length < 480 / desk.bpm || (!this.exact && s.bars < 2 * PHRASE)) return setStatus("too short to split");
     Object.assign(list[k], { length: at - s.start, bars: this.exact ? s.bars : bar - s.bar });
     Object.assign(list[k + 1], { start: at, length: s.start + s.length - at, bar, bars: this.exact ? s.bars : s.bar + s.bars - bar });
     this.apply(list);
@@ -145,6 +165,17 @@ const form = {
   setUp() {
     this.box = el("div", { id: "sections" });
     $("#timeline").append(this.box);
+    const kept = localStorage.getItem("snap");
+    if (Object.hasOwn(SNAPS, kept)) this.snap = kept;
+    this.snaps = el("select", { id: "snap", "aria-label": "Snap edges to", hidden: true,
+      title: "what a section's edge goes to when you drag it (Shift: anywhere)" },
+      ...Object.keys(SNAPS).map((value) => el("option", { value, textContent: SNAPS[value] ? `snap: ${value}` : value })));
+    this.snaps.value = this.snap;
+    this.snaps.addEventListener("change", () => {
+      this.snap = this.snaps.value;
+      localStorage.setItem("snap", this.snap);
+    });
+    $("#timeline-head").append(this.snaps);
     $("#timeline").addEventListener("contextmenu", (e) => {
       const { left, width } = $("#timeline").getBoundingClientRect();
       const at = (e.clientX - left) / width * desk.duration;
@@ -172,6 +203,7 @@ const form = {
       this.edges = sections.slice(1).map((_, k) => this.edge(k + 1));
       this.box.replaceChildren(...this.names, ...this.edges);
     }
+    this.snaps.hidden = !this.exact; // else it is always whole phrases
     const x = (s) => `${100 * s / desk.duration}%`;
     sections.forEach((s, k) => {
       const name = this.names[k];
@@ -224,8 +256,8 @@ const form = {
     edge.addEventListener("pointermove", (e) => {
       if (!held) return;
       const { left, top, width, bottom } = this.box.getBoundingClientRect();
-      const list = this.moved(k, (e.clientX - held.off - left) / width * desk.duration);
-      if (!list) return bubbleAt(e.clientX, top - 6, "no room: both are as short as they get", bottom + 6);
+      const list = this.moved(k, (e.clientX - held.off - left) / width * desk.duration, e.shiftKey);
+      if (!list) return bubbleAt(e.clientX, top - 6, this.exact && SNAPS[this.snap] ? `no room at this snap (${this.snap})` : "no room: both are as short as they get", bottom + 6);
       show(list);
       const long = (s) => `${s.name} ${clock(s.length, this.exact ? 1 : 0)}`;
       bubbleAt(left + list[k].start / desk.duration * width, top - 6,
@@ -239,7 +271,9 @@ const form = {
       e.preventDefault();
       e.stopPropagation(); // the timeline would seek
       const { start, bar } = desk.sections[k];
-      const list = this.moved(k, this.exact ? start + way * EDGE_STEP_S : desk.secondsAt(4 * (bar + way * PHRASE)));
+      const by = SNAPS[this.snap];
+      const list = this.moved(k, !this.exact ? desk.secondsAt(4 * (bar + way * PHRASE))
+        : by ? desk.secondsAt(desk.beatAt(start) + way * by) : start + way * EDGE_STEP_S);
       if (list && list[k].start !== start) this.apply(list);
     });
     return edge;

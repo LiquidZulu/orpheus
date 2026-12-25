@@ -106,7 +106,8 @@ TOGGLES = [
      "off": "Slower, with the silence rendered as well. Try it if a hit after a rest sounds thin."},
     {"path": "toggles.exact_sections", "label": "Sections end exactly where put", "type": "switch",
      "about": "Where a section's edge goes when you drag it on the timeline.",
-     "on": "Exactly there, to match a cut in the video. The bars of a section still have to fit, so "
+     "on": "Exactly there, to match a cut in the video, or at the nearest beat or bar: a menu for "
+           "that appears left of the timeline. The bars of a section still have to fit, so "
            "its tempo is a little faster or slower than its neighbours': a few percent, more in "
            "sections of only a few bars.",
      "off": "The nearest end of a 4-bar phrase, where the music can change without a stumble. The "

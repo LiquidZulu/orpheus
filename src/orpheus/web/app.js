@@ -557,7 +557,7 @@ async function boot() {
   const { items } = catalog.controls[0];
   const long = items.find((item) => item.path === "duration");
   const box = numberBox(long, setting("duration"));
-  $("#timeline-head").append(register(el("span", {}, box, " s"), "duration", ["duration"], box.show));
+  $("#snap").before(register(el("span", {}, box, " s"), "duration", ["duration"], box.show));
   setUpPlayer();
   if (!videos.length) {
     setStatus("no video docs found — create one with: orpheus new video my-video", "err");
