@@ -58,6 +58,8 @@ pages = Pages()
 drafts = Drafts(pages.tell)
 tools = Tools(scheduler, drafts, pages)
 
+GROUP_S = 0.08  # with small blocks, many finish at once
+
 # A page of some other site must not reach this one through the browser: not by
 # sending it things, and not by giving its own name to this address.
 OURS = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
@@ -167,24 +169,38 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _events(self, take: Take):
-        """Progress until the take is done, fails, or the listener leaves."""
+        """Progress until the take is done, fails, or the listener leaves. What the
+        listener waits for is told at once, the rest at most every GROUP_S."""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        seen = -1
         try:
             while True:
+                # before looking, so that nothing after it goes unnoticed
+                seen = scheduler.wait()
+                awaited = take.awaited()
                 error = take.error()
                 state = {"progress": take.progress(), "gain": take.gain(),
                          "done": take.done, "error": str(error) if error else None}
                 self.wfile.write(f"data: {json.dumps(state)}\n\n".encode())
                 if take.done or error:
                     return
-                time.sleep(0.08)  # with small blocks, many finish at once
-                seen = scheduler.wait(seen, timeout=10)
+                self._wait_for_news(take, seen, awaited)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _wait_for_news(self, take: Take, seen: int, awaited: list[bool]):
+        """Until there is something to tell since version `seen`, or 10 s, to find
+        out whether anyone still listens."""
+        told, first = time.monotonic(), seen
+        while (waited := time.monotonic() - told) < 10:
+            if seen != first and waited >= GROUP_S:
+                return
+            now = scheduler.wait(seen, timeout=(GROUP_S if waited < GROUP_S else 10) - waited)
+            if now != seen and (take.awaited() != awaited or take.done or take.error()):
+                return
+            seen = now
 
     def _block(self, take: Take):
         i = int(self._query().get("i", -1))

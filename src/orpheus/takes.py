@@ -248,6 +248,12 @@ class Take:
                     for s in self._stems]
         return [sum(block) for block in zip(*per_stem)]
 
+    def awaited(self) -> list[bool]:
+        """Whether each of the blocks to be played next is done."""
+        start = self._playhead[0]
+        return [self.blocks[i].done for i in (self._loop or range(start, start + 3))[:3]
+                if i < len(self.blocks)]
+
     def _music_rms(self) -> float:
         return math.sqrt(sum(self._expected()) / self.frames)
 

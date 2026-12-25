@@ -167,7 +167,8 @@ one. `cache.py` deletes what was used longest ago past `ORPHEUS_CACHE_GB`
 
 `server.py` is a stdlib ThreadingHTTPServer bound to 127.0.0.1; its docstring
 lists the API. Rendering a take returns at once, and progress arrives as
-server-sent events. `desk.py` describes the dials and tracks, and the page
+server-sent events: at once for the blocks that play next, grouped for the
+rest. `desk.py` describes the dials and tracks, and the page
 (`web/controls.js`, `web/desk.js`) renders them generically.
 `web/edits.js` keeps undo steps per song in localStorage; every
 finished change passes through `store.onchange`, which is where a step is made.
