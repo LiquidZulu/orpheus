@@ -12,6 +12,7 @@ import itertools
 import os
 import threading
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import paths
@@ -66,6 +67,7 @@ class Scheduler:
         self._version = 0
         self._tasks: dict[Path, Task] = {}
         self._live: list = []  # takes, most urgent first
+        self._aside: list = []  # exports: when the live ones leave a worker free
         self._scratch = itertools.count()
         self._workers = workers
         self._started = False
@@ -87,12 +89,32 @@ class Scheduler:
         """Work on these takes, most urgent first, and nothing else."""
         with self._changed:
             self._live = list(takes)
-            if not self._started:
-                self._started = True
-                for i in range(self._workers):
-                    threading.Thread(target=self._work, name=f"render-{i}",
-                                     daemon=True).start()
+            self._start()
             self._notify()
+
+    def _start(self) -> None:
+        if not self._started:
+            self._started = True
+            for i in range(self._workers):
+                threading.Thread(target=self._work, name=f"render-{i}", daemon=True).start()
+
+    @contextmanager
+    def aside(self, job):
+        """Work on this too, for as long as the block runs, after what is live."""
+        with self._changed:
+            self._aside.append(job)
+            self._start()
+            self._notify()
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._aside.remove(job)
+
+    def folders_aside(self) -> list[Path]:
+        """What those need of the cache."""
+        with self._changed:
+            return [f for job in self._aside for f in job.folders()]
 
     def is_live(self, take) -> bool:
         with self._changed:
@@ -109,7 +131,7 @@ class Scheduler:
         self._changed.notify_all()
 
     def _next(self) -> Task | None:
-        for take in self._live:
+        for take in (*self._live, *self._aside):
             for block in take.wanted():
                 step = block.next_step()
                 if step:

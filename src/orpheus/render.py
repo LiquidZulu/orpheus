@@ -1,4 +1,5 @@
-"""`orpheus render`: every cue of a video, to build/<video>/<cue>.wav."""
+"""`orpheus render`: every cue of a video, to build/<video>/<cue>.wav, and its
+stems to <cue>-stems/ next to it."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import time
 from pathlib import Path
 
 from . import cache, paths, schema
+from .exports import StemExport, safe_name
 from .scheduler import Scheduler
 from .takes import Take
 
@@ -17,7 +19,9 @@ PIECE_S = 20
 
 
 def render_video(video_name: str, cue_id: str | None = None,
-                 out_dir: Path | None = None) -> list[dict]:
+                 out_dir: Path | None = None, stems: bool = False,
+                 dry: bool = False) -> list[dict]:
+    """`stems`: also each part by itself; `dry`: those without the master effects."""
     t0 = time.time()
     video = schema.load_video(video_name)
     title = str(video.get("title") or Path(video_name).stem)
@@ -30,15 +34,17 @@ def render_video(video_name: str, cue_id: str | None = None,
     scheduler = Scheduler()
     takes = {cid: Take(scheduler, video, cid, chunk_s=CHUNK_S, piece_s=PIECE_S)
              for cid in cues}
-    scheduler.focus(list(takes.values()))
+    exports = {cid: StemExport(take, dry=dry) for cid, take in takes.items()} if stems else {}
+    scheduler.focus([*takes.values(), *exports.values()])
     waiting = dict(takes)
     seen = -1
     while waiting:
         _show_progress(list(takes.values()))
         for cid, take in list(waiting.items()):
-            if (error := take.error()):
+            job = exports.get(cid, take)
+            if (error := job.error()):
                 raise RuntimeError(f"cue '{cid}': {error}") from error
-            if take.done:
+            if job.done:
                 del waiting[cid]
                 dst = out / f"{safe_name(cid)}.wav"
                 # a new file, not an overwrite: ext4 flushes a replaced file
@@ -47,6 +53,11 @@ def render_video(video_name: str, cue_id: str | None = None,
                 take.export(dst)
                 take.info["wav_out"] = str(dst)
                 _say(f"  {dst}  [{take.info['bpm']} bpm, {take.info['key']}]")
+                if stems:
+                    folder = out / f"{safe_name(cid)}-stems"
+                    files = job.write(folder)
+                    _say(f"  {folder}/  [{', '.join(files)}]")
+                    take.info["stems_out"] = {part: str(f) for part, f in files.items()}
                 # as they go: all of a video at once is more than a disk keeps up with
                 cache.prune({f for t in waiting.values() for f in t.folders()})
         if waiting:
@@ -74,6 +85,3 @@ def _say(line: str) -> None:
     clear = "\r\x1b[K" if sys.stdout.isatty() else ""
     print(clear + line, flush=True)
 
-
-def safe_name(name: str) -> str:
-    return "".join(c if c.isascii() and c.isalnum() or c in "-_." else "-" for c in str(name))

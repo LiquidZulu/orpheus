@@ -15,6 +15,7 @@ only what the dial touches.
 
 from __future__ import annotations
 
+import copy
 import math
 import struct
 from collections.abc import Iterator
@@ -53,6 +54,7 @@ class Take:
         these parts, as loud as they are in the whole song. `piece_s`: the length
         of the pieces that a part's track is made in."""
         self._scheduler = scheduler
+        self._made_from = (video, cue_id, copy.deepcopy(live_overrides), chunk_s, piece_s)
         spec, cue, warnings = schema.resolve_cue(video, cue_id, live_overrides)
         self.spec = spec
         video_seed = str(video.get("seed", video.get("title", "")))
@@ -98,7 +100,11 @@ class Take:
         self._texture = _texture_task(
             scheduler, str(tex.get("type", "none")).lower(),
             (video_seed, cue_id, cue.get("seed", ""))
-        ) if automation.highest(self._texture_gain) > 0 and not solo else None
+        ) if automation.highest(self._texture_gain) > 0 else None
+        self.parts = [*(s.stem.name for s in self._stems if s.stem.notes),
+                      *(["texture"] if self._texture else [])]  # what there is to hear
+        if solo:
+            self._texture = None
         self._lead = int(SR * (SETTLE_S + reverb_s(automation.highest(self._mix["reverb"]) * 45, 60)))
 
         self.blocks_key = digest(paths.ENGINE_VERSION, "blocks", automation.key([
@@ -144,6 +150,7 @@ class Take:
             "track_frames": piece_s * SR,
             "tracks_made": {name: t.key for name, t in self.tracks.items()},
             "solo": sorted(solo),
+            "parts": self.parts,
             "level": self.level,
         }
 
@@ -192,22 +199,28 @@ class Take:
                 yield from (s.measured for s in self._stems)  # for its level
 
         def make(tmp: Path) -> None:
-            texture = None
-            if self._texture:
-                level = self._music_rms()
-                gain = self._texture_gain
-                gain = gain.map(lambda g: g * level) if isinstance(gain, Curve) else gain * level
-                texture = (self._texture.target, automation.argument(gain, lo, hi))
-            kernel.block(
-                tmp, [(automation.argument(self._gains[t.name], lo, hi), t.name in PUMP_TARGETS,
-                       [t.audio(k) for k in t.overlapping(lo, hi)])
-                      for t in self._audible], texture,
-                [automation.arguments(b, lo, hi) for b in self._eq],
-                start=start, frames=frames, end=self.end, total=self.frames,
-                lead=self._lead, **self._mix_arguments(lo, hi))
+            kernel.block(tmp, **self._mixed(start, frames))
 
         target = paths.cache_dir() / "blocks" / self.blocks_key / f"{i:04d}.f32"
         return self._scheduler.task(target, make, needs)
+
+    def _mixed(self, start: int, frames: int) -> dict:
+        """What the kernel is told to mix these frames."""
+        lo = max(0, start - self._lead - MARGIN_FRAMES)
+        hi = start + frames + MARGIN_FRAMES
+        texture = None
+        if self._texture:
+            level = self._music_rms()
+            gain = self._texture_gain
+            gain = gain.map(lambda g: g * level) if isinstance(gain, Curve) else gain * level
+            texture = (self._texture.target, automation.argument(gain, lo, hi))
+        return dict(
+            channels=[(automation.argument(self._gains[t.name], lo, hi), t.name in PUMP_TARGETS,
+                       [t.audio(k) for k in t.overlapping(lo, hi)])
+                      for t in self._audible],
+            texture=texture, eq=[automation.arguments(b, lo, hi) for b in self._eq],
+            start=start, frames=frames, end=self.end, total=self.frames,
+            lead=self._lead, **self._mix_arguments(lo, hi))
 
     def _mix_arguments(self, lo: int, hi: int) -> dict[str, float | str]:
         out = automation.arguments(self._mix, lo, hi)
@@ -317,6 +330,24 @@ class Take:
     def export(self, out: Path) -> None:
         """The finished song as a WAV. Only when done."""
         kernel.export(out, [b.target for b in self.blocks], self.gain(), self.level)
+
+    def whole(self) -> Take:
+        """The same song again, with every part in it, and planned by what the
+        cache has now."""
+        video, cue_id, overrides, chunk_s, piece_s = self._made_from
+        return Take(self._scheduler, video, cue_id, overrides, chunk_s=chunk_s, piece_s=piece_s)
+
+    def ingredients(self) -> list[Task]:
+        """All that the blocks are mixed from."""
+        return [*(p for t in self._audible for p in t.pieces),
+                *([self._texture, *(s.measured for s in self._stems)] if self._texture else [])]
+
+    def write_stems(self, files: dict[str, Path], start: int, frames: int, dry: bool) -> None:
+        """These frames of each of these parts, into its WAV. Only when done, and
+        with all ingredients there."""
+        names = [*(t.name for t in self._audible), "texture"]
+        kernel.stems([files.get(name) for name in names], gain=self.gain(), level=self.level,
+                     dry=dry, **self._mixed(start, frames))
 
 
 def spread(start: int, count: int, back: float, forward: float) -> Iterator[int]:

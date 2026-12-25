@@ -13,7 +13,8 @@ from . import paths, schema
 def cmd_render(args) -> int:
     from .render import render_video
     render_video(args.video, cue_id=args.cue,
-                 out_dir=Path(args.out) if args.out else None)
+                 out_dir=Path(args.out) if args.out else None,
+                 stems=args.stems or args.dry, dry=args.dry)
     return 0
 
 
@@ -261,6 +262,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("video", help="video name (videos/<name>.json) or path")
     r.add_argument("--cue", help="render only this cue id")
     r.add_argument("-o", "--out", help="output directory")
+    r.add_argument("--stems", action="store_true",
+                   help="also write each part to its own WAV; together they are the song")
+    r.add_argument("--dry", action="store_true",
+                   help="stems without the master effects, to mix them yourself")
     r.set_defaults(fn=cmd_render)
 
     s = sub.add_parser("serve", help="start the dial-tweaking web UI")

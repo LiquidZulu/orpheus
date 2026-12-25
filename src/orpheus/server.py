@@ -11,6 +11,9 @@ Zero dependencies: stdlib http.server with a JSON API.
   GET  /api/block      ?take=&i=: a finished block, raw f32 stereo
   GET  /api/track      ?take=&part=&i=: a piece of one part's track, likewise
   GET  /api/wav        ?take=: the finished song
+  POST /api/stems      {take, parts, dry} -> {file}: each part to its own WAV
+                       (exports.py); answers when they are ready
+  GET  /api/stems      ?file=: that one, once: a WAV, or a zip if there are more
   GET  /<video>/<cue>  the page, on that song
 
 Only the take last rendered or played is worked on.
@@ -28,14 +31,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import backends, cache, desk, gm, kernel, paths, schema
-from .render import safe_name
+from . import backends, cache, desk, exports, gm, kernel, paths, schema
+from .exports import safe_name
 from .scheduler import Scheduler
 from .takes import CHUNK_LIMITS, CHUNK_S, Take
 
 scheduler = Scheduler()
 takes: dict[str, Take] = {}  # by id, for as long as the studio runs
 latest: dict[tuple[str, str], Take] = {}  # whole ones, by video and cue
+ready: dict[str, exports.Download] = {}  # stems waiting to be fetched
 
 MACRO_KEYS = {"energy", "tension", "brightness", "duration", "seed", "genre"}
 
@@ -82,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"/api/events": self._events, "/api/block": self._block,
                     "/api/notes": lambda t: _json_response(self, t.notes()),
                     "/api/track": self._track, "/api/wav": self._wav}[path](take)
+        if path == "/api/stems":
+            return self._download_stems()
         if re.fullmatch(r"/[^/.]+/?|/(?!api/)[^/]+/[^/]+/?", path):
             return self._static("index.html", "text/html")  # /video/cue: the page knows
         self.send_error(404)
@@ -191,6 +197,36 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    def _make_stems(self, payload: dict):
+        take = takes.get(payload.get("take", ""))
+        if take is None:
+            return _json_response(self, {"error": "unknown take: render again"}, 404)
+        for name in [n for n, d in list(ready.items()) if d.forgotten]:
+            if old := ready.pop(name, None):
+                old.close()
+        try:
+            made = exports.Download(scheduler, take, payload.get("parts"), bool(payload.get("dry")))
+        except Exception as e:
+            return _json_response(self, {"error": str(e)}, 500)
+        ready[made.id] = made
+        _json_response(self, {"file": made.id})
+
+    def _download_stems(self):
+        made = ready.pop(self._query().get("file", ""), None)
+        if made is None:
+            return self.send_error(404)
+        with made:
+            self.send_response(200)
+            self.send_header("Content-Type", made.type)
+            if made.size is not None:  # else it ends when the connection does
+                self.send_header("Content-Length", str(made.size))
+            self.send_header("Content-Disposition", f'attachment; filename="{made.name}"')
+            self.end_headers()
+            try:
+                made.write_to(self.wfile)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _send(self, body: bytes, ctype: str):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -213,6 +249,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._render(payload)
         if self.path == "/api/playhead":
             return self._playhead(payload)
+        if self.path == "/api/stems":
+            return self._make_stems(payload)
         if self.path == "/api/save":
             return self._save(payload)
         self.send_error(404)
@@ -254,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
                           forward=float(payload.get("forward", 2)),
                           loop=payload.get("loop"))
         scheduler.focus([take])
-        threading.Thread(target=cache.prune, args=(take.folders(),), daemon=True).start()
+        threading.Thread(target=cache.prune, args=([*take.folders(), *scheduler.folders_aside()],), daemon=True).start()
 
     def _save(self, payload: dict):
         try:
