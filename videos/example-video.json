@@ -26,12 +26,102 @@
     {
       "id": "montage",
       "genre": "analog-drive",
-      "duration": 90,
+      "duration": 176.3,
       "energy": 0.8,
       "tension": 0.4,
       "brightness": 0.7,
       "notes": "evidence montage, needs momentum",
-      "overrides": {}
+      "overrides": {
+        "parts": {
+          "bass": {
+            "synth": {
+              "resonance": 0.255,
+              "brightness": 125,
+              "harshness": 0.223,
+              "decay": 0.136,
+              "sustain": 0.627
+            }
+          },
+          "brass_section": {
+            "role": "chords",
+            "instrument": "brass_section",
+            "gain": 0.8,
+            "octave": 4,
+            "velocity": 64,
+            "reverb": 0.25,
+            "activation": 0.15,
+            "humanize": 0.015
+          },
+          "chords": {
+            "gain": 0.78
+          },
+          "pad": {
+            "gain": 0.61
+          }
+        },
+        "sections": [
+          {
+            "type": "intro",
+            "share": 0.186046512,
+            "bars": 16,
+            "id": "intro/1"
+          },
+          {
+            "type": "build",
+            "share": 0.162790698,
+            "bars": 14,
+            "written": 28,
+            "energy": 0.86,
+            "tension": 0.52,
+            "brightness": 0.85,
+            "id": "build/1"
+          },
+          {
+            "type": "custom",
+            "share": 0.093023256,
+            "bars": 8,
+            "id": "custom/1",
+            "parts": {
+              "chords": {
+                "enabled": false
+              },
+              "brass_section": {
+                "enabled": true
+              }
+            }
+          },
+          {
+            "type": "peak",
+            "share": 0.279069767,
+            "bars": 24,
+            "id": "peak/1"
+          },
+          {
+            "type": "break",
+            "share": 0.093023256,
+            "bars": 8,
+            "id": "break/1",
+            "parts": {
+              "bass": {
+                "enabled": true,
+                "octave": 1
+              },
+              "brass_section": {
+                "enabled": true
+              }
+            }
+          },
+          {
+            "type": "outro",
+            "share": 0.186046512,
+            "bars": 16,
+            "id": "outro/1"
+          }
+        ],
+        "tempo": {
+          "bpm": 117.073
+        }
+      }
     },
     {
       "id": "resolution",
