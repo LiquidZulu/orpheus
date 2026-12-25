@@ -30,6 +30,12 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    from . import mcp
+    mcp.bridge(port=args.port)
+    return 0
+
+
 def cmd_check(args) -> int:
     from .composer import plan
     ok = True
@@ -271,6 +277,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="start the dial-tweaking web UI")
     s.add_argument("-p", "--port", type=int, default=7700)
     s.set_defaults(fn=cmd_serve)
+
+    m = sub.add_parser("mcp", help="let an LLM agent work in the running studio (docs/AGENTS.md)")
+    m.add_argument("-p", "--port", type=int, default=7700, help="where the studio is")
+    m.set_defaults(fn=cmd_mcp)
 
     x = sub.add_parser("aux-build",
                        help="rebuild the aux renderer after updating auxlang")

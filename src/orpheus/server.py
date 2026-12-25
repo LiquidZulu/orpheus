@@ -16,12 +16,22 @@ Zero dependencies: stdlib http.server with a JSON API.
   GET  /api/stems      ?file=: that one, once: a WAV, or a zip if there are more
   GET  /<video>/<cue>  the page, on that song
 
+Shared with agents and other pages (drafts.py, pages.py):
+
+  GET  /api/draft      ?video=&cue=: the song's unsaved changes
+  POST /api/draft      {video, cue, set, unset, page}: change some
+  GET  /api/session    ?page=: what others changed, and what an agent asks of the
+                       page, as server-sent events
+  POST /api/page       {page, focus or leave} or {page, n, result or error}
+  POST /mcp            for agents (mcp.py)
+
 Only the take last rendered or played is worked on.
 """
 
 from __future__ import annotations
 
 import json
+import queue
 import re
 import shutil
 import tempfile
@@ -31,17 +41,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import backends, cache, desk, exports, gm, kernel, paths, schema
+from . import backends, cache, desk, exports, gm, kernel, mcp, paths, schema
+from .drafts import Drafts
 from .exports import safe_name
+from .pages import Pages
 from .scheduler import Scheduler
 from .takes import CHUNK_LIMITS, CHUNK_S, Take
+from .tools import Tools
 
 scheduler = Scheduler()
 takes: dict[str, Take] = {}  # by id, for as long as the studio runs
 latest: dict[tuple[str, str], Take] = {}  # whole ones, by video and cue
 ready: dict[str, exports.Download] = {}  # stems waiting to be fetched
 
-MACRO_KEYS = {"energy", "tension", "brightness", "duration", "seed", "genre"}
+pages = Pages()
+drafts = Drafts(pages.tell)
+tools = Tools(scheduler, drafts, pages)
+
+# A page of some other site must not reach this one through the browser: not by
+# sending it things, and not by giving its own name to this address.
+OURS = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
 
 
 def _json_response(handler, obj, status=200):
@@ -68,6 +87,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ GET
     def do_GET(self):
+        if not self._from_here():
+            return
         path = self.path.split("?")[0]
         if path == "/":
             return self._static("index.html", "text/html")
@@ -86,6 +107,13 @@ class Handler(BaseHTTPRequestHandler):
             return {"/api/events": self._events, "/api/block": self._block,
                     "/api/notes": lambda t: _json_response(self, t.notes()),
                     "/api/track": self._track, "/api/wav": self._wav}[path](take)
+        if path == "/api/draft":
+            q = self._query()
+            return _json_response(self, drafts.get(q.get("video", ""), q.get("cue", "")))
+        if path == "/api/session":
+            return self._session()
+        if path == "/mcp":  # it has nothing to say unasked
+            return self.send_error(405)
         if path == "/api/stems":
             return self._download_stems()
         if re.fullmatch(r"/[^/.]+/?|/(?!api/)[^/]+/[^/]+/?", path):
@@ -135,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
             return _json_response(self, {"error": str(e)}, 400)
         _json_response(self, {
             "spec": _strip_private(spec), "cue": cue, "warnings": warnings,
-            "tracks": tracks,
+            "tracks": tracks, "draft": drafts.get(q["video"], q["cue"]),
         })
 
     def _events(self, take: Take):
@@ -239,12 +267,28 @@ class Handler(BaseHTTPRequestHandler):
             pass  # the player moved on
 
     # ----------------------------------------------------------------- POST
+    def _from_here(self) -> bool:
+        origin = self.headers.get("Origin")
+        if OURS.fullmatch(self.headers.get("Host", "")) and (
+                origin is None or OURS.fullmatch(origin.removeprefix("http://"))):
+            return True
+        self.send_error(403)
+        return False
+
     def do_POST(self):
+        if not self._from_here():
+            return
         length = int(self.headers.get("Content-Length") or 0)
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
             return _json_response(self, {"error": "invalid JSON body"}, 400)
+        if self.path == "/mcp":
+            return self._mcp(payload)
+        if self.path == "/api/draft":
+            return self._change_draft(payload)
+        if self.path == "/api/page":
+            return self._hear_page(payload)
         if self.path == "/api/render":
             return self._render(payload)
         if self.path == "/api/playhead":
@@ -294,26 +338,54 @@ class Handler(BaseHTTPRequestHandler):
         scheduler.focus([take])
         threading.Thread(target=cache.prune, args=([*take.folders(), *scheduler.folders_aside()],), daemon=True).start()
 
+    def _change_draft(self, payload: dict):
+        try:
+            _json_response(self, drafts.patch(
+                payload["video"], payload["cue"], payload.get("set") or {},
+                payload.get("unset") or [], by=payload.get("page", "")))
+        except Exception as e:
+            _json_response(self, {"error": str(e)}, 500)
+
+    def _session(self):
+        page = self._query().get("page", "")
+        events = pages.join(page)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            while True:
+                try:
+                    line = f"data: {json.dumps(events.get(timeout=10))}"
+                except queue.Empty:
+                    line = ":"  # is anyone there?
+                self.wfile.write(f"{line}\n\n".encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            pages.leave(page, events)
+
+    def _hear_page(self, payload: dict):
+        if payload.get("leave"):
+            pages.leave(payload.get("page", ""))
+        elif payload.get("focus"):
+            pages.focus(payload.get("page", ""))
+        else:
+            pages.answer(payload.get("n"), payload)
+        _json_response(self, {"ok": True})
+
+    def _mcp(self, message: object):
+        reply = mcp.answer(message, tools)
+        if reply is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        _json_response(self, reply)
+
     def _save(self, payload: dict):
         try:
-            name = payload["video"]
-            cue_id = payload["cue"]
-            overrides = payload.get("overrides") or {}
-            vpath = schema.video_path(name)
-            video = schema.load_video(name)
-            for cue in video["cues"]:
-                if cue["id"] == cue_id:
-                    for k in list(overrides):
-                        if k in MACRO_KEYS:
-                            cue[k] = overrides.pop(k)
-                    cue["overrides"] = schema.merge_overrides(
-                        cue.get("overrides") or {}, overrides)
-                    break
-            else:
-                raise KeyError(f"cue '{cue_id}' not found")
-            with open(vpath, "w", encoding="utf-8") as f:
-                json.dump(video, f, indent=2)
-                f.write("\n")
+            vpath = drafts.save(payload["video"], payload["cue"], payload.get("overrides") or {},
+                                by=payload.get("page", ""))
             _json_response(self, {"ok": True, "path": str(vpath)})
         except Exception as e:
             _json_response(self, {"error": str(e)}, 500)
