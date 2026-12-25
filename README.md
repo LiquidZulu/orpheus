@@ -94,8 +94,10 @@ seconds, a curve follows along when you drag the edges of sections.
 edge between two sections on the timeline to give one more of it and the other less; the
 rest of the song stays as it is. An edge goes to the nearest whole phrase, or exactly where
 you let go with the *Sections end exactly where put* toggle, which also brings a menu for
-snapping to beats or bars (Shift: not). Click a section's name for its own
-mood and its type, and right-click the timeline to split or remove one.
+snapping to beats or bars (Shift: not). Right-click an edge to
+insert a section there; the others keep their music. Click a section's name for its own mood,
+and for what each part does in it: play or not, with another instrument, volume or pattern.
+Right-click the timeline to split or remove a section.
 
 **Names and colours:** right-click the box of a track or lane, or open it: name, colour
 and height are at the top.

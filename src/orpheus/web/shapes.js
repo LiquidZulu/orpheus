@@ -640,7 +640,7 @@ function arrangement(item) {
         for (const s of desk.sections) {
           slices(s, (left, width, level, at) => {
             const from = automation.during(entry.path, at);
-            const plays = on && level >= from;
+            const plays = form.ownOf({ i: s.index, part: names[i], name: "enabled" }) ?? (on && level >= from);
             g.fillStyle = plays ? bright : dim;
             g.fillRect(left, yOf(from) - 1, width, plays ? 2.5 : 1);
           });

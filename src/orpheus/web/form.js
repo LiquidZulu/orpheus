@@ -1,10 +1,10 @@
 /* What the song is made of. Its sections share out its length: an edge on the
  * timeline moves between the two it parts, and the song stays as long as it is.
- * Each may have a mood of its own.
+ * Each may have a mood of its own, and parts that play something else, or not at all.
  *
  * The doc has them as one list, `sections`, or none: then they are its form's
- * (schema.FORMS). The settings of one are also at `sections.<i>.<name>`, which
- * `store` takes and gives like any other. */
+ * (schema.FORMS). The settings of one are also at `sections.<i>.<name>`, and
+ * `sections.<i>.parts.<part>.<name>`, which `store` takes and gives like any other. */
 "use strict";
 
 const MOODS = ["energy", "tension", "brightness"];
@@ -23,18 +23,25 @@ const form = {
 
   /* { i, name } if a path is a setting of a section. */
   at(path) {
-    const [, i, name] = path.match(/^sections\.(\d+)\.(\w+)$/) || [];
-    return name && { i: +i, name };
+    const [, i, part, name] = path.match(/^sections\.(\d+)\.(?:parts\.(\w+)\.)?(\w+)$/) || [];
+    return name && { i: +i, part, name };
+  },
+  ownOf({ i, part, name }) {
+    const entry = this.entries()[i];
+    return (part ? entry?.parts?.[part] : entry)?.[name];
   },
 
   /* What a section's setting comes to: its own, or what follows from the song's. */
-  value({ i, name }) {
+  value({ i, part, name }) {
     const entry = this.entries()[i];
-    if (!entry || name in entry || !MOODS.includes(name)) return entry?.[name];
+    const own = this.ownOf({ i, part, name });
+    if (own !== undefined) return own;
+    if (part) return name === "enabled" ? undefined : store.rest(`parts.${part}.${name}`);
+    if (!entry || !MOODS.includes(name)) return undefined;
     const song = store.rest(name);
     return name === "energy" ? +Math.min(1, song * (entry.level ?? catalog.section_types[entry.type])).toFixed(3) : song;
   },
-  has: ({ i, name }) => MOODS.includes(name) && name in (form.entries()[i] || {}),
+  has: (at) => (!!at.part || MOODS.includes(at.name)) && form.ownOf(at) !== undefined,
 
   /* Settings about to be stored, those of sections put into the list. */
   fold(values) {
@@ -45,8 +52,13 @@ const form = {
       if (!at) { rest[path] = value; continue; }
       list ||= (rest.sections || this.entries()).map((s) => ({ ...s }));
       if (!list[at.i]) continue;
-      if (value === undefined) delete list[at.i][at.name];
-      else list[at.i][at.name] = value;
+      let into = list[at.i];
+      if (at.part) {
+        into.parts = { ...into.parts, [at.part]: { ...into.parts?.[at.part] } };
+        into = into.parts[at.part];
+      }
+      if (value === undefined) delete into[at.name];
+      else into[at.name] = value;
     }
     if (list) rest.sections = list.map(tidy);
     // another form is about its sections, not about those there were
@@ -99,23 +111,23 @@ const form = {
     return list;
   },
 
-  /* Sections as on the timeline, for the doc: by their seconds, or their bars. */
-  shared(list, exact) {
-    const entries = this.entries();
+  /* Sections as on the timeline, for the doc: by their seconds, or their bars. One
+   * that is new has its entry in `made`. */
+  shared(list, exact, entries = this.entries()) {
     const by = exact ? "length" : "bars";
-    return list.map((s) => tidy({ ...entries[s.index], share: +(s[by] / sum(list, by)).toFixed(6) }));
+    return list.map((s) => tidy({ ...(s.made || entries[s.index]), share: +(s[by] / sum(list, by)).toFixed(6) }));
   },
 
   /* Have the song made of these. Automation that is drawn goes with the music. */
-  apply(list) {
-    const sections = this.shared(list, this.exact);
-    const borders = (of) => [...of.map((s) => s.start), of.at(-1).start + of.at(-1).length];
-    const [was, is] = [borders(desk.sections), borders(list)];
+  apply(list, entries) {
+    const sections = this.shared(list, this.exact, entries);
     const values = { sections };
-    if (was.length === is.length && automation.lanes.some((l) => l.points.length)) {
+    const there = new Map(list.filter((s) => !s.made).map((s) => [s.index, s]));
+    if (there.size === desk.sections.length && automation.lanes.some((l) => l.points.length)) {
       const along = (t) => {
-        const i = was.findIndex((s, k) => t >= s && t < was[k + 1]);
-        return i < 0 ? t : +(is[i] + (t - was[i]) / (was[i + 1] - was[i]) * (is[i + 1] - is[i])).toFixed(3);
+        const was = desk.sections.findLast((s) => t > s.start - 0.005); // one at an edge is the later one's
+        const is = was && there.get(was.index);
+        return is && t <= was.start + was.length ? +(is.start + Math.max(0, t - was.start) / was.length * is.length).toFixed(3) : t;
       };
       values.automation = automation.lanes.map((l) => (l.knob.startsWith("tempo.") ? l
         : { ...l, points: l.points.map((p) => ({ ...p, at: along(p.at) })) }));
@@ -132,7 +144,42 @@ const form = {
     const list = this.entries().map((s) => ({ ...s }));
     if (list.length < 2) return;
     list[i ? i - 1 : 1].share += list[i].share;
-    store.set("sections", list.toSpliced(i, 1));
+    store.set("sections", identified(list).toSpliced(i, 1).map(tidy));
+  },
+
+  /* A new one before number `k` on the timeline. It takes a phrase from each of its
+   * neighbours, or two from one of them. */
+  insert(k, type) {
+    const list = desk.sections.map((s) => ({ ...s }));
+    const [a, b] = [list[k - 1], list[k]];
+    const [by, phrase] = this.exact ? ["length", PHRASE * 240 / desk.bpm] : ["bars", PHRASE];
+    const spare = (s) => (s ? Math.floor(s[by] / phrase + 0.01) - 1 : 0); // each keeps one
+    let [fromA, fromB] = [Math.min(1, spare(a)), Math.min(1, spare(b))];
+    if (!fromA) fromB = Math.min(2, spare(b));
+    if (!fromB) fromA = Math.min(2, spare(a));
+    if (!(fromA + fromB > 0)) return setStatus("no room there: make a section beside it longer first");
+    if (a) a[by] -= fromA * phrase;
+    if (b) b[by] -= fromB * phrase;
+    const entries = identified(this.entries());
+    const made = { type, id: freshId(entries, type) };
+    list.splice(k, 0, { index: -1, made, entry: made, name: type, mult: catalog.section_types[type],
+      start: 0, length: 0, bar: 0, bars: 0, [by]: (fromA + fromB) * phrase });
+    let [start, bar] = [0, 0];
+    for (const s of list) {
+      Object.assign(s, { start, bar });
+      if (!this.exact) s.length = desk.secondsAt(4 * (bar + s.bars)) - start;
+      start += s.length;
+      bar += s.bars;
+    }
+    this.apply(list, entries);
+    desk.select(`section:${k}`);
+  },
+
+  /* What a new section between two could be. */
+  insertMenu(x, y, k) {
+    const [a, b] = [desk.sections[k - 1], desk.sections[k]];
+    openMenu(x, y, a && b ? `insert between ${a.name} and ${b.name}` : a ? "insert at the end" : "insert at the start",
+      Object.keys(catalog.section_types).map((type) => ({ label: type, run: () => this.insert(k, type) })));
   },
 
   /* In two, at a moment, or in the middle. */
@@ -143,19 +190,26 @@ const form = {
     const least = 240 / desk.bpm;
     const free = this.exact ? this.snapped(seconds, s.start, s.start + least, s.start + s.length - least) : 0;
     if (free === null || (!this.exact && s.bars < 2 * PHRASE)) return setStatus("too short to split" + (this.exact && SNAPS[this.snap] ? " at this snap" : ""));
-    const list = desk.sections.flatMap((o, n) => (n === k ? [{ ...o, length: 0, bars: 0 }, { ...o }] : [o]));
+    const entries = identified(this.entries());
+    const made = { ...entries[i], id: freshId(entries, entries[i].type) };
+    const list = desk.sections.flatMap((o, n) => (n === k ? [{ ...o, length: 0, bars: 0 }, { ...o, made }] : [o]));
     // the edge goes between two that share what the one had
     const [at, bar] = this.exact
       ? [free]
       : (() => { const b = clamp(Math.round(desk.beatAt(seconds) / 4 / PHRASE) * PHRASE, s.bar + PHRASE, s.bar + s.bars - PHRASE); return [desk.secondsAt(4 * b), b]; })();
     Object.assign(list[k], { length: at - s.start, bars: this.exact ? s.bars : bar - s.bar });
     Object.assign(list[k + 1], { start: at, length: s.start + s.length - at, bar, bars: this.exact ? s.bars : s.bar + s.bars - bar });
-    this.apply(list);
+    const lanes = automation.lanes; // nothing moves, so neither do they
+    this.apply(list, entries);
+    if (lanes.length) store.set("automation", lanes);
   },
 
-  menu(i, seconds) {
+  menu(i, seconds, x, y) {
+    const k = desk.sections.findIndex((s) => s.index === i);
     return [
-      { label: "open: its mood and type", run: () => desk.select(`section:${i}`) },
+      { label: "open: its mood and parts", run: () => desk.select(`section:${i}`) },
+      { label: "insert one before it…", run: () => this.insertMenu(x, y, k) },
+      { label: "insert one after it…", run: () => this.insertMenu(x, y, k + 1) },
       { label: "split here", run: () => this.split(i, seconds) },
       ...(this.entries().length > 1 ? [{ label: "remove", run: () => this.remove(i) }] : []),
       ...(store.rest("sections")?.length ? [{ label: `all back to the form “${store.rest("energy_curve").replaceAll("_", " ")}”`, run: () => store.set("sections", []) }] : [])];
@@ -182,7 +236,7 @@ const form = {
       const s = desk.sections.findLast((o) => o.start <= at);
       if (!s) return;
       e.preventDefault();
-      openMenu(e.clientX, e.clientY, s.name, this.menu(s.index, at));
+      openMenu(e.clientX, e.clientY, s.name, this.menu(s.index, at, e.clientX, e.clientY));
     });
   },
 
@@ -208,8 +262,10 @@ const form = {
     sections.forEach((s, k) => {
       const name = this.names[k];
       const own = MOODS.some((m) => this.has({ i: s.index, name: m }));
-      name.textContent = s.name + (own ? " •" : "");
-      name.title = own ? "has a mood of its own" : "open: its mood and type";
+      const parts = Object.keys(this.entries()[s.index]?.parts || {});
+      name.textContent = s.name + (own || parts.length ? " •" : "");
+      name.title = [own && "has a mood of its own", parts.length && `differs in ${parts.map(partName).join(", ")}`]
+        .filter(Boolean).join("; ") || "open: its mood and parts";
       name.style.left = x(s.start);
       name.style.maxWidth = `calc(${x(s.length)} - 6px)`;
       name.setAttribute("aria-expanded", desk.selected === `section:${s.index}`);
@@ -224,7 +280,13 @@ const form = {
 
   edge(k) {
     const edge = el("div", { className: "edge", role: "slider", tabIndex: 0, "aria-valuemin": 0,
-      title: "drag to give one of these sections more of the song, and the other less" });
+      title: "drag to give one of these sections more of the song, and the other less; right-click to insert one" });
+    edge.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const { left, bottom } = edge.getBoundingClientRect();
+      this.insertMenu(e.clientX || left, e.clientY || bottom, k);
+    });
     let held = null;
     const show = (list) => {
       this.preview = list;
@@ -287,7 +349,8 @@ const form = {
     const title = el("span");
     const kind = el("select", { "aria-label": "Type" }, ...Object.keys(catalog.section_types).map((value) =>
       el("option", { value, textContent: value })));
-    kind.addEventListener("change", () => store.setAll({ [`sections.${i}.type`]: kind.value, [`sections.${i}.level`]: undefined }));
+    kind.addEventListener("change", () => store.set("sections", identified(this.entries())
+      .map((s, k) => tidy(k === i ? { ...s, type: kind.value, level: undefined } : s))));
     const button = (text, run) => {
       const b = el("button", { textContent: text });
       b.addEventListener("click", run);
@@ -301,7 +364,11 @@ const form = {
         button("split in two", () => { const s = desk.sections.find((o) => o.index === i); if (s) this.split(i, s.start + s.length / 2); }), gone),
       el("div", { className: "group" }, el("div", { className: "rows" }, buildControl({
         type: "mood", label: "Mood of this section", path: `sections.${i}.energy`,
-        energy: item("energy"), tension: item("tension"), brightness: item("brightness") })))];
+        energy: item("energy"), tension: item("tension"), brightness: item("brightness") }))),
+      el("div", { className: "group" }, el("h2", {}, "Parts", el("span", { className: "hint",
+        textContent: "what plays here, and with what sound; double-click a knob: as in the song" })),
+      el("div", { className: "section-parts" }, ...desk.tracks.map((track) => this.partRow(i, track, still))))];
+    const rows = [...nodes.at(-1).lastChild.children];
     nodes.show = () => {
       const s = this.sections.find((o) => o.index === i);
       const entry = this.entries()[i];
@@ -309,8 +376,59 @@ const form = {
       kind.value = entry.type;
       like.disabled = !MOODS.some((name) => this.has({ i, name }));
       gone.disabled = this.entries().length < 2;
+      rows.forEach((row) => row.show());
     };
     return nodes;
+  },
+
+  /* One part in one section: whether it plays, its sound, volume, octave and pattern. */
+  partRow(i, track, still) {
+    const { name, source } = track;
+    const path = (key) => `sections.${i}.parts.${name}.${key}`;
+    const own = (key) => this.ownOf({ i, part: name, name: key });
+    const playing = track.groups.Playing.flatMap(settingsIn);
+    const shows = [];
+    const menu = (label, options, get, set) => {
+      const select = el("select", { "aria-label": `${name}: ${label}` }, ...options);
+      select.addEventListener("change", () => set(select.value));
+      shows.push(() => { select.value = get(); select.classList.toggle("own", select.value !== ""); });
+      return select;
+    };
+    const option = (value, text = value) => el("option", { value, textContent: text.replaceAll("_", " ") });
+
+    const plays = menu("plays", [option("", "as in the song"), option("true", "plays"), option("false", "silent")],
+      () => String(own("enabled") ?? ""), (v) => store.set(path("enabled"), v ? v === "true" : undefined));
+    const sound = menu("sound", [option("", "usual sound"),
+      ...(source.patches.length ? [el("optgroup", { label: "Synths" }, ...source.patches.map((p) => option(`synth:${p}`, p)))] : []),
+      ...(source.instrument ? Object.entries(catalog.instruments).map(([label, names]) =>
+        el("optgroup", { label }, ...names.map((n) => option(`instrument:${n}`, n)))) : [option("instrument:", "soundfont kit")])],
+      () => (own("aux_patch") ? `synth:${own("aux_patch")}` : own("instrument") !== undefined ? `instrument:${own("instrument")}`
+        : own("aux_patch") === "" ? "instrument:" : ""),
+      (v) => {
+        const [kind, what] = v.split(":");
+        store.setAll({ [path("aux_patch")]: kind === "synth" ? what : kind && !source.instrument ? "" : undefined,
+                       [path("instrument")]: kind === "instrument" && source.instrument ? what : undefined });
+      });
+    const turns = [["gain", track.mix[0]], ["octave", playing.find((s) => s.type === "slider" && s.path === `parts.${name}.octave`)]]
+      .filter(([, item]) => item).map(([key, item]) => {
+        const box = knobBox({ ...item, path: path(key), still }, setting(path(key)), setting(path(key)).reset);
+        shows.push(() => { box.classList.toggle("changed", store.changed(path(key))); box.show(store.rest(item.path)); });
+        return box;
+      });
+    const how = playing.filter((s) => s.path === `parts.${name}.pattern` || s.path === `parts.${name}.style`).map((item) => {
+      const key = item.path.split(".").at(-1);
+      return menu(key, [option("", `usual ${key}`), ...item.options.map((o) => option(o))],
+        () => own(key) ?? "", (v) => store.set(path(key), v || undefined));
+    });
+    const label = el("b");
+    const row = el("div", { className: "part-row" }, label, plays, sound, ...turns, ...how);
+    row.show = () => {
+      label.textContent = partName(name);
+      row.style.setProperty("--part", color(name));
+      row.classList.toggle("silent", own("enabled") === false);
+      shows.forEach((show) => show());
+    };
+    return row;
   },
 };
 
@@ -318,5 +436,24 @@ const PHRASE = 4; // bars (composer/clock.py)
 const sum = (list, name) => list.reduce((a, s) => a + s[name], 0);
 
 /* An entry with its settings in the order the server has them. */
-const tidy = (entry) => Object.fromEntries(["type", "share", "level", ...MOODS]
-  .filter((k) => entry[k] !== undefined).map((k) => [k, entry[k]]));
+function tidy(entry) {
+  const parts = Object.fromEntries(Object.entries(entry.parts || {}).filter(([, part]) => Object.keys(part).length));
+  return Object.fromEntries(Object.entries({ ...entry, parts: Object.keys(parts).length ? parts : undefined })
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => ENTRY_KEYS.indexOf(a) - ENTRY_KEYS.indexOf(b)));
+}
+const ENTRY_KEYS = ["type", "share", "level", ...MOODS, "id", "parts"];
+
+/* Entries with what their music goes by written down, so that they keep it when others
+ * come or go (schema.section_ids). */
+function identified(entries) {
+  const seen = {};
+  return entries.map((s) => {
+    if (s.id) return s;
+    seen[s.type] = (seen[s.type] || 0) + 1;
+    return { ...s, id: `${s.type}/${seen[s.type]}` };
+  });
+}
+function freshId(entries, type) {
+  for (let n = 1; ; n++) if (!entries.some((s) => s.id === `${type}/${n}`)) return `${type}/${n}`;
+}

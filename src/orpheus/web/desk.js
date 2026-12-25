@@ -237,7 +237,8 @@ const desk = {
     const lane = this.lanes.get(track.name);
     const on = !!store.get(`parts.${track.name}.enabled`);
     const solo = this.solo.has(track.name);
-    const heard = on && (!this.solo.size || solo);
+    const somewhere = on || form.entries().some((s) => s.parts?.[track.name]?.enabled);
+    const heard = somewhere && (!this.solo.size || solo);
     lane.title.textContent = partName(track.name);
     lane.head.style.setProperty("--part", color(track.name));
     for (const e of [lane.head, lane.lane]) e.dataset.height = partLook(track.name).height || "normal";

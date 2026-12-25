@@ -123,6 +123,16 @@ h1 .hint, h2 .hint { margin-left: 10px; }
 .edge::before { content: ""; position: absolute; inset: 0 5.5px; background: #0e1116; }
 .edge:is(:hover, :active, :focus-visible)::before { inset: 0 5px; background: var(--accent); }
 .edge:focus-visible { outline: none; }
+.part-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0;
+  border-top: 1px solid #262e3d;
+}
+.part-row:first-child { border-top: none; }
+.part-row b { width: 80px; overflow: hidden; text-overflow: ellipsis; color: var(--part); font-size: 13px; }
+.part-row select { width: 170px; padding: 4px 8px; font-size: 12px; color: var(--dim); }
+.part-row select.own { color: var(--text); border-color: var(--accent); }
+.part-row .turn { margin-left: 4px; }
+.part-row.silent > :not(b, :nth-child(2)) { opacity: 0.35; }
 #timeline-head .val { width: 44px; }
 #snap { float: right; padding: 1px 4px; font-size: 11px; }
 #timeline:focus-visible { outline: 2px solid var(--accent); }
