@@ -327,12 +327,36 @@ a song build.
 - `ease` is how it gets from that point to the *next*: `linear`, `smooth` (slow at
   both ends), `ease_in` (slow start), `ease_out` (slow end), `sharp_in`, `sharp_out`
   (the same, more so), `hold` (stays, then jumps).
-- `code` instead of `points`: JavaScript that defines `f(t)`, from seconds to the
-  setting's value. In scope: `min`, `max` (the knob's range), `rest` (the value set in
-  the doc), `duration`, `bpm`, `beat(t)` (beats so far), `mix(a, b, x)`,
+- `code` instead of `points`: JavaScript that defines `f(t, now)`, from seconds, and what is
+  going on there, to the setting's value: see below. In scope: `min`, `max` (the knob's range), `rest` (the value set in
+  the doc), `duration`, `bpm`, `beat(t)` (beats so far),
+  `sections` (all of them, in order), `mix(a, b, x)`,
   `clamp(x, lo, hi)`, `noise(x, seed)` (smooth, -1..1) and `Math`. No `Math.random`,
   no `Date`: a song comes out the same every time. Good for what repeats: ducking on
   the beat, slow waves.
+- `now` says where in the music that moment is. Take what is needed of it, and prefer it to
+  seconds: then the curve still fits when the length or the sections change.
+
+  ```js
+  // opens over each build, stays open in the peaks
+  const f = (t, { section }) =>
+    section.name === "build" ? mix(rest, max, section.progress) :
+    section.name === "peak" ? max : rest
+  ```
+
+  | | |
+  |---|---|
+  | `beat`, `bar` | so far, with fractions: `beat % 1` is 0 on every beat, `Math.floor(bar)` counts bars from 0 |
+  | `progress` | 0..1 through the cue |
+  | `section.name` | `"intro"`, `"build"`, `"peak"` ... (its `type`) |
+  | `section.nth`, `.count` | which of that name, from 1, and how many there are |
+  | `section.progress`, `.t`, `.beat`, `.bar` | 0..1 through it; seconds, beats and bars since it began |
+  | `section.length`, `.bars`, `.start`, `.end`, `.index` | in seconds, but `bars`; `index` from 0 |
+  | `section.energy`, `.tension`, `.brightness` | its mood, as set (automation not counted) |
+  | `next`, `previous` | the sections beside it, or `null`: `next?.name === "peak"` |
+
+  `next`, `previous` and `sections` have all of these but `progress`, `t`, `beat` and `bar`. Code for
+  `tempo.*` gets them as they would be if the tempo stayed.
 - `name`, `color` (`"#rrggbb"`) and `"muted": true` are for the person in the studio. A
   muted one leaves the setting where the doc has it.
 - What the composer decides, it decides for a note, bar or chord at a time: `density`,

@@ -9,6 +9,7 @@ making one longer leaves the music of the others, and its own up to there.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, replace
 
 from .. import automation, gm, rng, schema, theory
@@ -229,12 +230,34 @@ def plan(spec: dict, cue: dict, video_seed: str, warnings: list[str]
 
     duration = float(cue["duration"])
     clock = plan_clock(spec, cue, video_seed, Automation())
-    curves = automation.build(spec, duration, clock.bpm, None, warnings, is_tempo)
+    curves = automation.build(spec, duration, outline(spec, clock, duration), warnings, is_tempo)
     if curves.curves:
         clock = plan_clock(spec, cue, video_seed, curves)
-    automation.build(spec, duration, clock.bpm, clock.beat if clock.moves else None, warnings,
+    automation.build(spec, duration, outline(spec, clock, duration), warnings,
                      lambda knob: not is_tempo(knob), curves)
     return curves, clock
+
+
+BEATS_EVERY_S = 0.1  # how closely code hears of a tempo that moves
+
+
+def outline(spec: dict, clock: Clock, duration: float) -> dict:
+    """The song as the code of an automation gets to know it (curve-runner.js)."""
+    sections = plan_sections(schema.sections(spec), clock)
+    count = Counter(s.name for s in sections)
+    song = spec["_derived"]
+    out = []
+    for i, s in enumerate(sections):
+        end = clock.seconds((s.start_bar + s.bars) * BEATS_PER_BAR) if s is not sections[-1] else duration
+        moods = {m: song[m] if s.own(m) is None else s.own(m) for m in schema.MOODS}
+        if s.own("energy") is None:
+            moods["energy"] = min(1.0, song["energy"] * s.mult)
+        out.append({"name": s.name, "index": i, "nth": int(s.key.split("/")[1]), "count": count[s.name],
+                    "start": clock.seconds(s.start_bar * BEATS_PER_BAR), "end": end,
+                    "firstBar": s.start_bar, "bars": s.bars, **moods})
+    beats = [clock.beat(i * BEATS_EVERY_S) for i in range(int((duration + automation.TAIL_S)
+             / BEATS_EVERY_S) + 2)] if clock.moves else None
+    return {"bpm": clock.bpm, "beats": beats, "beatsEvery": BEATS_EVERY_S, "sections": out}
 
 
 def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: Clock

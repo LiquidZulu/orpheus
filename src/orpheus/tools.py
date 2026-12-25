@@ -95,9 +95,12 @@ class Tools:
                                  "ease": {"type": "string", "enum": list(automation.EASES),
                                           "description": "How it gets from here to the next"}}}},
                   "code": {"type": "string", "description":
-                           "JavaScript that defines f(t), from seconds to the knob's value: "
-                           "`const f = (t) => mix(-0.2, 0.2, 0.5 + 0.5 * Math.sin(t))`. In scope: min, max (the "
-                           "knob's range), rest (where it is set), duration, bpm, beat(t), mix(a, b, x), "
+                           "JavaScript that defines f(t, now), from seconds, and what is going on then, to the "
+                           "knob's value: `const f = (t, { section }) => section.name === 'build' ? "
+                           "mix(rest, max, section.progress) : rest`. now: beat, bar, progress (0..1), section "
+                           "(name, nth, progress, beat, bars, energy...), previous, next. Going by section, "
+                           "not by seconds, it still fits when sections change. In scope: min, max (the "
+                           "knob's range), rest (where it is set), duration, bpm, beat(t), sections, mix(a, b, x), "
                            "clamp(x, lo, hi), noise(x, seed) (smooth, -1..1), Math."},
                   "name": {"type": "string"}, "color": {"type": "string", "description": "#rrggbb"},
                   "height": {"type": "string", "enum": list(automation.HEIGHTS)},

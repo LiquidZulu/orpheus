@@ -51,7 +51,8 @@ bar has the drum fill, and its last chords are the end of the progression.
 
 In the page, `web/form.js` has the edges, names and panel. A section's settings are at
 `sections.<i>.<name>`, which `store` folds into the list. Dragging an edge also moves the
-points of drawn automation with the music; code goes by seconds and stays.
+points of drawn automation with the music; code can follow it by what `now` tells
+(`composer.outline`).
 
 ## Rendering in any order
 
@@ -96,7 +97,7 @@ One that changes the sound must be in the cache key of what it changes.
 ## Automation
 
 `automation.py` turns each automated knob into a `Curve`: its value every 10 ms, from
-points and easings or from the JavaScript `f(t)` that `curve-runner.js` runs. From there
+points and easings or from the JavaScript `f(t, now)` that `curve-runner.js` runs. From there
 on nobody needs to know which it was, and a setting is a number or a `Curve`:
 
 - the composer asks for settings at a bar (`Ctx.at`), so notes come out as if the knobs
