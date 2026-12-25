@@ -1,7 +1,9 @@
 """The composition engine: resolved spec -> note events per stem.
 
 Everything here is pure and deterministic: all randomness comes from
-labeled rng streams derived from (video seed, cue id, cue seed).
+labeled rng streams derived from (video seed, cue id, cue seed). What happens
+in a section draws from streams of that section and bar (`Ctx.stream`), so
+making one longer leaves the music of the others, and its own up to there.
 """
 
 from __future__ import annotations
@@ -35,7 +37,13 @@ class Section:
     bars: int
     mult: float  # energy multiplier
     name: str
+    key: str  # its name, and which of that name: what its random choices go by
+    index: int  # in the song's list of sections
+    entry: dict  # as it is there
     letter: str = "A"  # harmonic/melodic material: A = home, B/C = contrast
+
+    def own(self, mood: str) -> float | None:
+        return self.entry.get(mood)
 
 
 @dataclass
@@ -52,18 +60,6 @@ class Composition:
     form: dict[str, list[str]] | None = None  # letter -> progression
 
 
-_CURVES = {
-    "flat": [("intro", 0.7, 1), ("body", 1.0, 6), ("outro", 0.8, 1)],
-    "arc":  [("intro", 0.55, 1), ("build", 0.8, 2), ("peak", 1.0, 3), ("outro", 0.65, 1)],
-    "rise": [("intro", 0.5, 1), ("build", 0.7, 2), ("rise", 0.85, 2), ("peak", 1.0, 3)],
-    "fall": [("peak", 1.0, 3), ("ease", 0.8, 2), ("calm", 0.6, 2), ("outro", 0.5, 1)],
-    # build, drop-in, mid-piece breakdown, return: the classic electronic
-    # score shape (and LEMMiNO's measured one)
-    "arc_break": [("intro", 0.55, 1), ("build", 0.8, 2), ("peak", 1.0, 2),
-                  ("break", 0.5, 1), ("peak", 1.0, 2), ("outro", 0.6, 1)],
-}
-
-
 def swing_time(t: float, swing: float) -> float:
     """Delay off-beat eighths. swing 0.5 = straight, 0.66 = triplet feel."""
     if swing <= 0.5:
@@ -74,9 +70,15 @@ def swing_time(t: float, swing: float) -> float:
     return t
 
 
-def humanize(notes: list[Note], amount_at, r) -> list[Note]:
+def humanize(notes: list[Note], amount_at, stream_at) -> list[Note]:
+    """`stream_at(bar)`: the random stream for the notes of a bar."""
     out = []
+    streams: dict[int, object] = {}
     for n in notes:
+        bar = int(n.start // BEATS_PER_BAR)
+        if bar not in streams:
+            streams[bar] = stream_at(bar)
+        r = streams[bar]
         amount = amount_at(n.start)
         if amount <= 0:
             out.append(n)
@@ -88,35 +90,17 @@ def humanize(notes: list[Note], amount_at, r) -> list[Note]:
     return out
 
 
-def plan_sections(total_bars: int, curve: str) -> list[Section]:
-    shape = _CURVES.get(curve, _CURVES["arc"])
-    weight_sum = sum(w for _, _, w in shape)
-    phrases = max(1, total_bars // 4)
-    # distribute whole 4-bar phrases across sections by weight
-    alloc = [max(0, round(phrases * w / weight_sum)) for _, _, w in shape]
-    while sum(alloc) > phrases:
-        alloc[alloc.index(max(alloc))] -= 1
-    while sum(alloc) < phrases:
-        alloc[alloc.index(max(alloc))] += 1
-    sections: list[Section] = []
-    bar = 0
-    for (name, mult, _), n in zip(shape, alloc):
-        if n <= 0:
-            continue
-        sections.append(Section(bar, n * 4, mult, name))
-        bar += n * 4
-    if bar < total_bars:  # leftover bars (total not multiple of 4)
-        sections.append(Section(bar, total_bars - bar, shape[-1][1], "tail"))
-    if not sections:
-        sections = [Section(0, total_bars, 1.0, "body")]
-    return sections
-
-
-def energy_at_bar(sections: list[Section], bar: int, base: float) -> float:
-    for s in sections:
-        if s.start_bar <= bar < s.start_bar + s.bars:
-            return min(1.0, base * s.mult)
-    return base
+def plan_sections(entries: list[dict], clock: Clock) -> list[Section]:
+    out: list[Section] = []
+    bar, seen = 0, {}
+    for index, bars in clock.sections:
+        entry = entries[index]
+        name = entry["type"]
+        seen[name] = seen.get(name, 0) + 1
+        out.append(Section(bar, bars, entry.get("level", schema.SECTION_TYPES[name]), name,
+                           f"{name}/{seen[name]}", index, entry))
+        bar += bars
+    return out
 
 
 def _rotate(prog: list[str], k: int) -> list[str]:
@@ -143,7 +127,7 @@ def plan_form(spec: dict, sections: list[Section], base_labels: tuple, contrast_
     by_name: dict[str, str] = {}
     letters = iter("BCDEFG")
     for i, s in enumerate(sections):
-        roll = rf.random()
+        roll = rng.stream(*base_labels, "form", s.name).random()
         if i == 0 or s.name in ("intro", "outro", "tail"):
             s.letter = "A"
         elif s.name in by_name:
@@ -173,12 +157,12 @@ def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
         return max(1, round(at("harmony.bars_per_chord", bar, int(harmony["bars_per_chord"]))))
 
     main, progs = plan_form(spec, sections, base_labels, contrast_at)
-    r = rng.stream(*base_labels, "progression", "slots")
-    rv = rng.stream(*base_labels, "form", "phrases")
     ext = float(harmony["extensions"])
 
     timeline: list[tuple[int, theory.Chord]] = []
     for s in sections:
+        r = rng.stream(*base_labels, "progression", "slots", s.key)
+        rv = rng.stream(*base_labels, "form", "phrases", s.key)
         prog = progs.get(s.letter, main)
         bar, k = s.start_bar, 0
         end = s.start_bar + s.bars
@@ -187,7 +171,11 @@ def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
             # every four plays a rotated variant of the progression
             this = prog
             block = max(1, len(prog) * bars_at(bar))
-            if (k % 4 == 2 and s.bars >= 3 * block and rv.random() < contrast_at(bar)):
+            if k and end - bar < block:
+                # no room for all of it: its last chords, which lead on to
+                # whatever comes next
+                this = prog[-max(1, math.ceil((end - bar) / bars_at(bar))):]
+            elif (k % 4 == 2 and s.bars >= 3 * block and rv.random() < contrast_at(bar)):
                 this = _rotate(prog, len(prog) // 2 or 1)
             for symbol in this:
                 cb = bar
@@ -259,6 +247,9 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         curve = curves.curves.get(path)
         return curve.at(clock.seconds(bar * BEATS_PER_BAR)) if curve else rest
 
+    bars = clock.bars
+    sections = plan_sections(schema.sections(spec), clock)
+
     # --- key and mode ------------------------------------------------------
     r_key = rng.stream(*base, "key")
     roots = spec["key"].get("roots") or ["C"]
@@ -266,25 +257,32 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
     root_pc = theory.parse_key_root(root_name)
     modes = spec["key"].get("modes") or ["minor"]
 
+    def mood_at(mood: str, bar: float) -> float:
+        """The section's own, or the song's."""
+        own = section_at(sections, bar).own(mood)
+        return at(mood, bar, derived[mood]) if own is None else own
+
+    def energy_at(bar: float) -> float:
+        s = section_at(sections, bar)
+        return mood_at("energy", bar) if s.own("energy") is not None else min(
+            1.0, at("energy", bar, derived["energy"]) * s.mult)
+
     def mode_at(bar: float) -> str:
-        mode = schema.mode_for(modes, at("tension", bar, derived["tension"]))
+        mode = schema.mode_for(modes, mood_at("tension", bar))
         return mode if mode in theory.MODES else "minor"
 
     mode = mode_at(0)
 
     # --- form --------------------------------------------------------------
-    bars = clock.bars
-    sections = plan_sections(bars, spec.get("energy_curve", "arc"))
     timeline, progression, form = build_chord_timeline(
         spec, bars, base, root_pc, mode_at, sections, at)
 
     swing = float(spec.get("swing", 0.5))
-    energy = derived["energy"]
     ctx = parts_mod.Ctx(
         spec=spec, bars=bars, sections=sections, timeline=timeline,
         root_pc=root_pc, mode_at=mode_at, at=at,
         base_labels=base, chord_at=lambda b: chord_at(timeline, b),
-        energy_at=lambda b: energy_at_bar(sections, b, at("energy", b, energy)),
+        energy_at=energy_at, mood_at=mood_at,
         swing_time=lambda tt: swing_time(tt, at("swing", tt / BEATS_PER_BAR, swing)),
         section_at=lambda b: section_at(sections, b),
     )
@@ -303,7 +301,7 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
                 for n in notes]
         if h > 0 or f"parts.{pname}.humanize" in curves.curves:
             notes = humanize(notes, lambda beat: ctx.part(pname, "humanize", beat / BEATS_PER_BAR, h),
-                             rng.stream(*base, "humanize", pname))
+                             lambda bar: ctx.stream(bar, "humanize", pname))
         notes.sort(key=lambda n: (n.start, n.pitch))
         prog = 0 if is_drums else gm.program(part["instrument"])
         stems.append(Stem(

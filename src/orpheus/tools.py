@@ -26,7 +26,8 @@ person has open beside you: what you change appears there at once, unsaved, and 
 A song is "video/cue". Everything about it is a setting with a path, such as \
 parts.pad.synth.detune. Start with `studio` (what is open, and so what "this song" is), then \
 `look` for the paths, ranges and values. `change` sets them, `automate` has one follow a curve \
-over the song, drawn or written as JavaScript, `edit_list` is for effects and equalizer bands. \
+over the song, drawn or written as JavaScript, `edit_list` is for effects, equalizer bands and sections. \
+The song's length stays when a section's `share` of it changes: the others make room. \
 `guide` explains how to choose well. Leave `save` to when the person asks for it. You cannot hear \
 the result: say what you did, and let them listen."""
 
@@ -72,7 +73,7 @@ class Tools:
                  "its parts, its automation, and what is not saved. With it: every setting there, with its "
                  "range or choices.",
                  {"song": SONG, "under": {"type": "string", "description":
-                  'Where to look, such as "parts.pad", "parts.pad.synth", "fx.master", "harmony", "automation", '
+                  'Where to look, such as "parts.pad", "parts.pad.synth", "fx.master", "harmony", "sections", "automation", '
                   'or "all". "toggles" are switches of the engine: leave them, unless asked about one.'}}, self.look, reads=True),
             Tool("change", "Change settings, as one step to undo. Values are what `look` shows: a number in "
                  "range, one of the choices, true or false. Also whole lists (parts.pad.chain, "
@@ -102,11 +103,11 @@ class Tools:
                   "height": {"type": "string", "enum": list(automation.HEIGHTS)},
                   "muted": {"type": "boolean", "description": "Kept, but the knob rests where it is set"},
                   "remove": {"type": "boolean"}}, self.automate, ("knob",)),
-            Tool("edit_list", "Add, remove or move an effect of a part's chain, or a band of an equalizer. "
+            Tool("edit_list", "Add, remove or move an effect of a part's chain, a band of an equalizer, or a section. "
                  "Automation of the others goes along. For the settings of one that is there, use "
                  "`change` with parts.pad.chain.0.mix.",
                  {"song": SONG, "list": {"type": "string", "description": "parts.<part>.chain, "
-                                         "parts.<part>.strip.eq or fx.master.eq"},
+                                         "parts.<part>.strip.eq, fx.master.eq or sections"},
                   "add": {"type": "object", "description": '{"type": "compressor", "makeup_db": 9}; what you leave '
                           'out is at its default. See guide("effects").'},
                   "remove": {"type": "integer", "description": "Its number, from 0"},
@@ -241,8 +242,8 @@ class Tools:
             raise EditError("one of `add`, `remove` and `move` at a time")
 
         def do(edit: Edit) -> str:
-            if edit.setting(path)["type"] not in ("chain", "eq"):
-                raise EditError(f"{path} is not a list of effects or bands")
+            if edit.setting(path)["type"] not in ("chain", "eq", "sections"):
+                raise EditError(f"{path} is not a list of effects, bands or sections")
             entries = edit.value(path)
             order = [*range(len(entries))]
             which = remove if remove is not None else move
@@ -357,7 +358,9 @@ def _overview(edit: Edit) -> str:
     playing = {s.name: len(s.notes) for s in song.stems}
     out = [f"{edit.name}: {edit.cue['genre']}, {edit.cue['duration']:g} s, {song.bpm:g} bpm, "
            f"{song.key_root} {song.mode}, {song.bars} bars of 4 beats",
-           "Sections: " + ", ".join(f"{s.name} {s.letter} from {at(s.start_bar)} s (bar {s.start_bar + 1})"
+           "Sections: " + ", ".join(f"{s.index} {s.name} {s.letter} from {at(s.start_bar)} s (bar {s.start_bar + 1}"
+                                    + "".join(f", own {m} {s.own(m):g}" for m in schema.MOODS
+                                              if s.own(m) is not None) + ")"
                                     for s in song.sections), "", "Parts:"]
     for track in desk.tracks(edit.spec):
         name = track["name"]
@@ -368,7 +371,7 @@ def _overview(edit: Edit) -> str:
             + (f", effects: {' > '.join(chain)}" if chain else ""))
     out.append("\nThe song's own settings:")
     out += ["  " + _line(edit, p) for p in edit.settings
-            if not re.match(r"parts\.(?!texture)|automation|toggles", p)]
+            if not re.match(r"parts\.(?!texture)|automation|toggles|sections", p)]
     out.append("\nAutomation:" if edit.lanes else "\nNo automation.")
     out += [f"  {lane['knob']}: " + (f"code: {lane['code'].strip()}" if lane["kind"] == "code"
                                     else f"points: {json.dumps(lane['points'])}")

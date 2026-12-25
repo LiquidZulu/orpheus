@@ -126,6 +126,30 @@ describe what defines the style.
 | `key.modes` | from: `major ionian minor aeolian dorian phrygian lydian mixolydian harmonic_minor melodic_minor`. Cue `tension` picks darker ones from this list |
 | `energy_curve` | `arc` (intro→build→peak→outro), `arc_break` (arc with a mid-piece breakdown and a returning peak: the electronic-score shape), `flat`, `rise`, `fall` |
 
+### Sections: when a form isn't enough
+
+`energy_curve` gives a song its sections. A cue that has to follow the script more
+closely can have its own instead, in its `overrides`:
+
+```json
+"sections": [
+  {"type": "intro", "share": 1},
+  {"type": "build", "share": 3},
+  {"type": "break", "share": 1, "energy": 0.2, "tension": 0.9, "brightness": 0.1},
+  {"type": "peak", "share": 3}
+]
+```
+
+- `type`: `intro`, `build`, `rise`, `peak`, `break`, `body`, `ease`, `calm` or `outro`. It
+  says how much of the cue's energy the section plays with (`peak` all, `break` half), and
+  sections of the same type share their chords and motif, like a chorus.
+- `share`: how much of the cue it lasts, against the others. They always fill `duration`.
+  Edges go to the nearest whole 4 bars (8 to 15 s, depending on tempo), so don't plan
+  sections shorter than that.
+- `energy`, `tension`, `brightness` (0..1): a mood of its own. Left out, it follows the cue's.
+
+Sections win over `energy_curve`. Leave them out unless the script asks for them.
+
 ### Harmony
 
 - `progressions`: a pool of roman-numeral progressions; one is picked per
@@ -141,7 +165,8 @@ describe what defines the style.
   section *name* gets a different progression from the pool (B, C, …)
   with this probability, and repeated names share theirs (two `peak`s =
   a returning chorus). Long sections also play AABA phrases (a rotated
-  variant on the third phrase). The melody writes a fresh motif for each
+  variant on the third phrase), and one with no room for all of its chords at the end plays
+  the last of them. The melody writes a fresh motif for each
   contrasting letter and the arp re-chooses its look per section. 0 = one
   loop for the whole cue (hypnotic); 0.7+ = clearly sectional. Because
   contrast draws from the pool, give 6-8 progressions, all in one dialect.
@@ -313,7 +338,8 @@ a song build.
 - What the composer decides, it decides for a note, bar or chord at a time: `density`,
   `octave`, `swing` and the like take effect from the next one. `energy` is still
   multiplied by the section's share, so use `"energy_curve": "flat"` when the curve
-  should be all there is. The key never moves; `tension` may change the mode from
+  should be all there is. A section with its own energy, tension or brightness ignores the
+  curve of that one. The key never moves; `tension` may change the mode from
   chord to chord.
 - `tempo.min` and `tempo.max`: move both to say exactly how fast. The song still ends
   on its length.

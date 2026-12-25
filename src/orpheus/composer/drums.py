@@ -9,7 +9,7 @@ A `grid` in the part (grid.py) replaces the style's template.
 
 from __future__ import annotations
 
-from .. import gm, rng, schema
+from .. import gm, schema
 from ..midi import Note
 from . import grid as grid_mod
 from .parts import BEATS_PER_BAR, Ctx, _active
@@ -115,20 +115,21 @@ def gen_drums(ctx: Ctx) -> list[Note]:
         template = _STYLES["lofi_hiphop"]
     drawn = _drawn_bars(part.get("grid"))
     base_vel = float(part.get("velocity", 100)) if "velocity" in part else 100.0
-    r = rng.stream(*ctx.base_labels, "drums")
     notes: list[Note] = []
 
     last_bar = ctx.bars - 1
     for bar in range(ctx.bars):
         if not _active(ctx, "drums", bar):
             continue
-        energy = ctx.at("energy", bar, ctx.spec["_derived"]["energy"])
+        r = ctx.stream(bar, "drums")
+        section, local = ctx.section_at(bar), ctx.local(bar)
+        energy = ctx.mood_at("energy", bar)
         intensity = min(1.0, ctx.part("drums", "intensity", bar, 0.7) * schema.drum_scale(energy))
         eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(energy, 1e-6))))
         b0 = bar * BEATS_PER_BAR
 
-        is_fill_bar = (bar % 8 == 7 or bar == last_bar - 1) and r.random() < ctx.part("drums", "fills", bar, 0.4)
-        phrase_start = bar % 8 == 0 and bar != 0
+        is_fill_bar = (local % 8 == 7 or local == section.bars - 1 or bar == last_bar - 1) and r.random() < ctx.part("drums", "fills", bar, 0.4)
+        phrase_start = local % 8 == 0 and bar != 0
 
         if bar == last_bar:
             # ending: single hit on the downbeat

@@ -22,8 +22,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import automation, backends, cache, kernel, paths, schema, synth
-from .automation import Automation, Curve, Setting
-from .composer import Clock, compose, plan
+from .automation import STEP, Automation, Curve, Setting
+from .composer import Clock, Section, compose, plan
 from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
@@ -41,6 +41,7 @@ CHUNK_LIMITS = (0.5, 30.0)
 PIECE_S = 6
 TAIL_S = 2  # reverb rings out this long past the music
 SETTLE_S = 2.0  # for the compressor and filters, at the start of a block
+GLIDE_S = 0.1  # from one section's brightness to the next
 MARGIN_FRAMES = 128  # what a block hears past its edges (block.rs MARGIN)
 
 
@@ -94,7 +95,7 @@ class Take:
 
         self._gains = {s.stem.name: curves.get(f"parts.{s.stem.name}.gain", s.stem.gain)
                        for s in self._stems}
-        self._mix = _mix_params(spec, clock, curves)
+        self._mix = _mix_params(spec, clock, curves, comp.sections, self.end)
         self._eq = curves.eq("fx.master.eq", spec["fx"]["master"]["eq"])
         tex = spec["parts"]["texture"]
         self._texture_gain = curves.get("parts.texture.gain", float(tex.get("gain", 0.18)))
@@ -138,8 +139,10 @@ class Take:
             "curves": {knob: c.seen() for knob, c in curves.written.items()},
             "curve_errors": curves.errors,
             "sections": [{"name": s.name, "start_bar": s.start_bar,
-                          "bars": s.bars, "mult": s.mult, "letter": s.letter}
+                          "bars": s.bars, "mult": s.mult, "letter": s.letter,
+                          "index": s.index, "entry": s.entry}
                          for s in comp.sections],
+            "made_of": schema.sections(spec),
             "stems": {s.stem.name: {
                 "notes": len(s.stem.notes), "gain": s.stem.gain,
                 "program": s.stem.program, "backend": s.backend}
@@ -428,7 +431,31 @@ def _patch_for(name: str, part: dict, warnings: list[str]) -> Path | None:
     return None
 
 
-def _mix_params(spec: dict, clock: Clock, curves: Automation) -> dict[str, Setting]:
+def _brightness(song: Setting, sections: list[Section], clock: Clock, end: int) -> Setting:
+    """The song's, but for sections with their own. It gets there right before the
+    section begins."""
+    if all(s.own("brightness") is None for s in sections):
+        return song
+    starts = [clock.seconds(s.start_bar * 4) for s in sections]
+
+    def of(k: int, t: float) -> float:
+        own = sections[k].own("brightness")
+        return own if own is not None else song.at(t) if isinstance(song, Curve) else song
+
+    samples, k = [], 0
+    for i in range(end // STEP + TAIL_S * SR // STEP + 2):
+        t = i * STEP / SR
+        while k < len(starts) - 1 and t >= starts[k + 1]:
+            k += 1
+        value = of(k, t)
+        if k < len(starts) - 1 and (left := starts[k + 1] - t) < GLIDE_S:
+            value += (of(k + 1, t) - value) * (1 - left / GLIDE_S)
+        samples.append(value)
+    return Curve(samples)
+
+
+def _mix_params(spec: dict, clock: Clock, curves: Automation, sections: list[Section],
+                end: int) -> dict[str, Setting]:
     fx = spec["fx"]["master"]
     out = curves.over("fx.master", {k: float(fx.get(k, rest)) for k, rest in (
         ("pump", 0.0), ("saturation", 0.0), ("wow_flutter", 0.0), ("highpass_hz", 35),
@@ -437,7 +464,8 @@ def _mix_params(spec: dict, clock: Clock, curves: Automation) -> dict[str, Setti
     def lowpass(hz: float, brightness: float) -> float:
         return min(20000.0, max(500.0, hz * schema.lowpass_scale(brightness)))
 
-    hz, brightness = out["lowpass_hz"], curves.get("brightness", spec["_derived"]["brightness"])
+    hz, brightness = out["lowpass_hz"], _brightness(
+        curves.get("brightness", spec["_derived"]["brightness"]), sections, clock, end)
     out["lowpass_hz"] = (hz.map(lowpass, brightness) if isinstance(hz, Curve) else
                          brightness.map(lambda b: lowpass(hz, b)) if isinstance(brightness, Curve)
                          else lowpass(hz, brightness))

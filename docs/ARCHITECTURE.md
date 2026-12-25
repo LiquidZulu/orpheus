@@ -34,6 +34,25 @@ kernel.export            loudness gain, limiter -> 24-bit WAV
 exports.py               the same song again, a WAV per part
 ```
 
+## Sections
+
+A song is as long as its `duration`, and its sections share that out: `sections` in the spec,
+or those of its form (`schema.FORMS`). `clock.plan_clock` gives each its bars. Every border
+is rounded to a phrase by itself (`lay_out`), so moving one moves no other. With the
+`exact_sections` toggle a border is at exactly its share of the seconds, and the tempo
+of each section bends until whole bars fit (`_exact`); to the rest of the engine that is
+an automated tempo.
+
+**Making a section longer must not change the music around it.** So what is random in a bar
+comes from a stream of its own, named after the section and the bar's number in it
+(`Ctx.stream`), never from one that runs through the song; and nothing, such as
+voice leading, is carried over a border. What does change is the end of a section: its last
+bar has the drum fill, and its last chords are the end of the progression.
+
+In the page, `web/form.js` has the edges, names and panel. A section's settings are at
+`sections.<i>.<name>`, which `store` folds into the list. Dragging an edge also moves the
+points of drawn automation with the music; code goes by seconds and stays.
+
 ## Rendering in any order
 
 Everything between the notes and the WAV is cut into pieces that need nothing
@@ -207,6 +226,8 @@ address in `Host`, gets a 403. Keep that, since agents' tools write files.
   name in `takes.TEXTURE_KINDS`.
 - New button in the page: if it does more than set something, a tool in `tools.py` too.
 - New dial: one entry in `desk.py` (path must exist in schema).
+- New type of section: `schema.SECTION_TYPES`; new form: `schema.FORMS`, and the `Form` menu
+  in `desk.py`.
 - New toggle: a default in `schema.TOGGLES`, its text in `desk.TOGGLES`, and whatever
   reads `spec["toggles"]`.
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).

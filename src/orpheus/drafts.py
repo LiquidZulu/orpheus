@@ -188,8 +188,8 @@ class Edit:
         # a sound brings its own knobs, and a list its entries
         stages = [[], [], []]
         for path in values:
-            stages[0 if path.endswith((".aux_patch", ".instrument")) else
-                   1 if path.endswith((".chain", ".eq")) else 2].append(path)
+            stages[0 if path.endswith((".aux_patch", ".instrument")) or path == "energy_curve" else
+                   1 if path.endswith((".chain", ".eq")) or path == "sections" else 2].append(path)
         for stage in stages:
             for path in stage:
                 was = self.value(path)
@@ -202,6 +202,9 @@ class Edit:
                     for lane in value:
                         self._automatable(lane["knob"])
                 self._put(path, value)
+                if path == "energy_curve" and self.spec["sections"]:
+                    self._put("sections", [])
+                    self.notes.append("the song has the sections of that form now, not its own")
                 if path.endswith(".instrument"):
                     self._plays_instrument(path, values)
                 self._look_again()
@@ -218,7 +221,7 @@ class Edit:
         for r in given:
             if r == "all" or any(p == r or p.startswith(f"{r}.") for p in gone):
                 continue
-            if inside := re.match(r"(.+\.(?:chain|eq))\.\d", r):
+            if inside := re.match(r"(.+\.(?:chain|eq)|sections)\.\d", r):
                 raise EditError(f"a list goes back as a whole: reset '{inside[1]}'")
             if not any(p.startswith(f"{r}.") for p in self.settings):
                 self.setting(r)
@@ -270,11 +273,14 @@ class Edit:
         return setting
 
     def _put(self, path: str, value: object) -> None:
-        if inside := re.fullmatch(r"(.+\.(?:chain|eq))\.(\d+)\.(\w+)", path):
+        if inside := re.fullmatch(r"(.+\.(?:chain|eq)|sections)\.(\d+)\.(\w+)", path):
             entries = copy.deepcopy(self.value(inside[1]))
             entries[int(inside[2])][inside[3]] = value
+            if value is None:
+                del entries[int(inside[2])][inside[3]]
             path, value = inside[1], entries
-        if same(value, self.in_doc(path)):
+        # its form's sections are not in the doc
+        if same(value, self.doc_spec["sections"] if path == "sections" else self.in_doc(path)):
             self.overrides.pop(path, None)
         else:
             self.overrides[path] = value
@@ -322,6 +328,8 @@ def _checked(setting: dict, value: object, duration: float = 0) -> object:
     path, kind = setting["path"], setting["type"]
     warnings: list[str] = []
     if kind == "slider":
+        if value is None and setting.get("optional"):
+            return None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise EditError(f"{path} is a number, not {value!r}")
         if not setting["min"] <= value <= setting["max"]:
@@ -339,7 +347,9 @@ def _checked(setting: dict, value: object, duration: float = 0) -> object:
         return value
     if kind == "seed":
         return str(value)
-    if kind == "eq":
+    if kind == "sections":
+        value = schema._sections(value, warnings)
+    elif kind == "eq":
         value = schema._eq(value, path, warnings)
     elif kind == "chain":
         value = effects.clean(value, path, path.split(".")[1], schema.PLAYED, warnings)

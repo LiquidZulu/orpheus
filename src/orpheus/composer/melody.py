@@ -80,9 +80,7 @@ class How:
 
 def _how(ctx: Ctx, bar: int) -> How:
     """The settings as they are by a bar."""
-    derived = ctx.spec["_derived"]
-    energy = ctx.at("energy", bar, derived["energy"])
-    tension = ctx.at("tension", bar, derived["tension"])
+    energy, tension = ctx.mood_at("energy", bar), ctx.mood_at("tension", bar)
     density = min(1.0, ctx.part("melody", "density", bar, 0.5) * schema.density_scale(energy))
     chromatic = schema.chromatic(tension)
     # in steps while they move, or no motif would ever come back
@@ -110,8 +108,7 @@ def gen_melody(ctx: Ctx) -> list[Note]:
     first_bars = {"A": 0}
 
     def motif_for(bar: int, how: How):
-        sec = ctx.section_at(bar) if ctx.section_at else None
-        letter = sec.letter if sec is not None else "A"
+        letter = ctx.section_at(bar).letter
         start = first_bars.setdefault(letter, bar)
         if (letter, how) not in motifs:
             own = () if letter == "A" else ("motif", letter)
@@ -121,17 +118,16 @@ def gen_melody(ctx: Ctx) -> list[Note]:
         return motifs[letter, how]
 
     notes: list[Note] = []
-    slot = 0
     bar = 0
     first_active = True
     while bar < ctx.bars - 1:  # leave the final bar for the resolution note
         how = _how(ctx, bar)
-        slot_bars = min(how.bars, ctx.bars - 1 - bar)
+        section = ctx.section_at(bar)
+        slot_bars = min(how.bars, ctx.bars - 1 - bar, section.start_bar + section.bars - bar)
+        r = ctx.stream(bar, "melody")
         if not _active(ctx, "melody", bar) or (
                 not first_active and r.random() < ctx.part("melody", "rest", bar, 0.3)):
-            r.random()  # keep stream advancement stable-ish across choices
             bar += slot_bars
-            slot += 1
             continue
         first_active = False
 
@@ -164,7 +160,6 @@ def gen_melody(ctx: Ctx) -> list[Note]:
             vv = v if (onset % 2.0) == 0.0 else round(v * 0.88)
             notes.append(Note(t, min(dur, limit - onset), pitch, vv))
         bar += slot_bars
-        slot += 1
 
     # resolution: a long tonic (or fifth) note over the final bar
     if notes and _active(ctx, "melody", max(0, ctx.bars - 4)):

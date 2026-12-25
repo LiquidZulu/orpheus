@@ -28,7 +28,7 @@ Run `orpheus serve`, then:
 | `look` | a song with its sections in seconds, or every setting of a part: path, value, range |
 | `change` | set or reset any of them, whole lists and drum patterns too |
 | `automate` | a curve on any knob, by points or by JavaScript; answers with the values it gets |
-| `edit_list` | add, remove, move effects and equalizer bands; their automation goes along |
+| `edit_list` | add, remove, move effects, equalizer bands and sections; automation of effects and bands goes along |
 | `guide` | the authoring guide, effects, sounds and theory, a part at a time |
 | `page` | open a song or panel, play, loop, solo, undo, redo |
 | `save` | what *Save to doc* does |

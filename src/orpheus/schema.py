@@ -26,6 +26,7 @@ GENRE_DEFAULTS: dict[str, Any] = {
     "swing": 0.5,
     "key": {"roots": ["C"], "modes": ["minor"]},
     "energy_curve": "arc",
+    "sections": [],  # what the song is made of, if not one of FORMS
     "harmony": {
         "progressions": [["i", "VI", "III", "VII"]],
         "bars_per_chord": 2,
@@ -91,10 +92,34 @@ CUE_DEFAULTS: dict[str, Any] = {
 # what a cue has at its top level, and overrides too
 MACROS = ("energy", "tension", "brightness", "duration", "seed", "genre")
 
+# What a section can be, and how much of the song's energy it plays with.
+SECTION_TYPES: dict[str, float] = {
+    "intro": 0.55, "build": 0.8, "rise": 0.85, "peak": 1.0, "break": 0.5, "body": 1.0,
+    "ease": 0.8, "calm": 0.6, "outro": 0.65}
+MOODS = ("energy", "tension", "brightness")  # a section may have its own of these
+MAX_SECTIONS = 24
+
+
+def _form(*sections: tuple) -> list[dict]:
+    return [dict(zip(("type", "share", "level"), s)) for s in sections]
+
+
+# `energy_curve` -> its sections
+FORMS: dict[str, list[dict]] = {
+    "flat": _form(("intro", 1, 0.7), ("body", 6), ("outro", 1, 0.8)),
+    "arc": _form(("intro", 1), ("build", 2), ("peak", 3), ("outro", 1)),
+    "rise": _form(("intro", 1, 0.5), ("build", 2, 0.7), ("rise", 2), ("peak", 3)),
+    "fall": _form(("peak", 3), ("ease", 2), ("calm", 2), ("outro", 1, 0.5)),
+    # build, drop-in, mid-piece breakdown, return: the classic electronic
+    # score shape (and LEMMiNO's measured one)
+    "arc_break": _form(("intro", 1), ("build", 2), ("peak", 2), ("break", 1), ("peak", 2),
+                       ("outro", 1, 0.6)),
+}
+
 # Switches for how the engine works, in a cue's `toggles`. They are for the odd song
 # that needs one: docs/AUTHORING.md tells authors to leave them alone. What each
 # is for is in desk.TOGGLES.
-TOGGLES: dict[str, bool] = {"skip_aux_silence": True}
+TOGGLES: dict[str, bool] = {"skip_aux_silence": True, "exact_sections": False}
 
 PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]  # the parts with notes
 
@@ -218,12 +243,59 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
         t["max"] = min(220, max(t["min"], float(t.get("max", 96))))
+    spec["sections"] = _sections(spec.get("sections"), warnings)
     progs = spec.get("harmony", {}).get("progressions")
     if not progs or not isinstance(progs, list):
         warnings.append("harmony.progressions missing; using default")
         spec["harmony"]["progressions"] = copy.deepcopy(
             GENRE_DEFAULTS["harmony"]["progressions"])
     return spec
+
+
+def _sections(given: Any, warnings: list[str]) -> list[dict]:
+    """A song's own sections, complete and in range; none if it has a form."""
+    if given is None:
+        return []
+    if not isinstance(given, list) or not all(isinstance(s, dict) for s in given):
+        warnings.append("sections: expected a list of objects")
+        return []
+    if len(given) > MAX_SECTIONS:
+        warnings.append(f"sections: only the first {MAX_SECTIONS} are used")
+
+    def number(where: str, v: Any, lo: float, hi: float) -> float | None:
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            warnings.append(f"{where}: expected a number, got {v!r}")
+            return None
+        if not lo <= v <= hi:
+            warnings.append(f"{where}: {v} clamped to [{lo:g}, {hi:g}]")
+        return min(hi, max(lo, v))
+
+    out = []
+    for i, section in enumerate(given[:MAX_SECTIONS]):
+        where = f"sections[{i}]"
+        kind = section.get("type", "body")
+        if kind not in SECTION_TYPES:
+            warnings.append(f"{where}: type is one of {', '.join(SECTION_TYPES)}, not {kind!r}")
+            kind = "body"
+        for key in set(section) - {"type", "share", "level", *MOODS}:
+            warnings.append(f"{where}: a section has no '{key}'")
+        clean = {"type": kind, "share": number(f"{where}.share", section.get("share"), 1e-4, 1e4)}
+        for key in ("level", *MOODS):
+            if (v := number(f"{where}.{key}", section.get(key), 0.0, 1.0)) is not None:
+                clean[key] = v
+        out.append(clean)
+    said = [s["share"] for s in out if s["share"] is not None]
+    for s in out:
+        if s["share"] is None:  # as long as the others usually are
+            s["share"] = sum(said) / len(said) if said else 1
+    return out
+
+
+def sections(spec: dict) -> list[dict]:
+    """What a resolved spec is made of: its own sections, or its form's."""
+    return spec["sections"] or FORMS.get(spec.get("energy_curve"), FORMS["arc"])
 
 
 def _eq(bands: Any, where: str, warnings: list[str]) -> list[dict]:

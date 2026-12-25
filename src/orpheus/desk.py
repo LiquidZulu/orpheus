@@ -66,7 +66,7 @@ SONG = [
         _shape("mood", "Energy and tension", energy=_slider("energy", "Energy", 0, 1, 0.01),
                tension=_slider("tension", "Tension", 0, 1, 0.01)),
         _slider("brightness", "Brightness", 0, 1, 0.01),
-        _slider("duration", "Duration (s)", 10, 600, 5, still="a song has one length"),
+        _slider("duration", "Length (s)", 10, 600, 1, still="a song has one length"),
         {"path": "seed", "label": "Cue seed", "type": "seed"},
         _select("energy_curve", "Form", ["arc", "arc_break", "flat", "rise", "fall"]),
         _entries(),
@@ -104,6 +104,13 @@ TOGGLES = [
            "elsewhere, so some hits change slightly, and a bass note that comes in together with "
            "a kick can be stronger or weaker.",
      "off": "Slower, with the silence rendered as well. Try it if a hit after a rest sounds thin."},
+    {"path": "toggles.exact_sections", "label": "Sections end exactly where put", "type": "switch",
+     "about": "Where a section's edge goes when you drag it on the timeline.",
+     "on": "Exactly there, to match a cut in the video. The bars of a section still have to fit, so "
+           "its tempo is a little faster or slower than its neighbours': a few percent, more in "
+           "sections of only a few bars.",
+     "off": "The nearest end of a 4-bar phrase, where the music can change without a stumble. The "
+            "tempo stays even, but the edge can be up to 2 bars from where you let go."},
 ]
 
 # part -> how it plays: its own controls, before those every part has
@@ -208,6 +215,20 @@ def _patch_knobs(base: str, about: dict) -> list[dict]:
     return items
 
 
+def _sections(spec: dict) -> dict[str, dict]:
+    """What the song is made of, and each section's settings."""
+    out = {"sections": {"path": "sections", "type": "sections", "label": "Sections"}}
+    for i, _ in enumerate(schema.sections(spec)):
+        base, still = f"sections.{i}", {"still": "it is for the whole section: automate the song's"}
+        for control in (
+                {**_select(f"{base}.type", "Type", list(schema.SECTION_TYPES))},
+                _slider(f"{base}.share", "Share of the song, against the others'", 1e-4, 1e4, 0, **still),
+                *(_slider(f"{base}.{mood}", f"Its own {mood}", 0, 1, 0.01, optional=True,
+                          unit="null: the song's", **still) for mood in schema.MOODS)):
+            out[control["path"]] = control
+    return out
+
+
 def settings(spec: dict) -> dict[str, dict]:
     """Everything that can be set on a resolved spec, by its path: what the page
     has a control for, and what an agent may change (drafts.py)."""
@@ -251,6 +272,7 @@ def settings(spec: dict) -> dict[str, dict]:
                 look(list(item.values()))
 
     look([SONG, TOGGLES])
+    out |= _sections(spec)
     for track in tracks(spec):
         base = f"parts.{track['name']}"
         out[f"{base}.enabled"] = {"path": f"{base}.enabled", "type": "switch", "label": "Plays"}
@@ -303,7 +325,7 @@ def value(spec: dict, cue: dict, setting: dict) -> object:
     path = setting["path"]
     if path in schema.MACROS:
         return cue[path]
-    found = _at(spec, path)
+    found = _at({**spec, "sections": schema.sections(spec)}, path)
     if setting["type"] == "switch":
         return bool(found)
     if setting["type"] == "slider" and not isinstance(found, (int, float)):
