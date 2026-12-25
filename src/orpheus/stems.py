@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from functools import lru_cache
 from pathlib import Path
 
 from . import automation, backends, effects, kernel, paths, synth
@@ -41,7 +42,7 @@ class SectionedStem:
             (round(n.start * beat), round((n.start + n.dur) * beat),
              n.pitch, min(127, max(1, int(n.vel))))
             for n in stem.notes if 0 <= n.pitch <= 127]
-        cuts = [0, *_cuts(self.notes, frames), frames]
+        cuts = [0, *_cuts(tuple(self.notes), frames), frames]
         # [first frame, last frame), each reaching half a fade into its neighbours
         self.spans = [(max(0, a - FADE_FRAMES // 2), b + FADE_FRAMES // 2)
                       for a, b in zip(cuts, cuts[1:])]
@@ -213,7 +214,8 @@ class AuxStem(SectionedStem):
         return [self._gm.measured, self.trimmed, *(self.sections[i] for i in self.overlapping(lo, hi))]
 
 
-def _cuts(notes: list[tuple], frames: int) -> list[int]:
+@lru_cache(maxsize=256)  # most dials leave the notes alone
+def _cuts(notes: tuple[synth.Note, ...], frames: int) -> tuple[int, ...]:
     """Where to cut a stem: near every 6 s, where the fewest notes are
     sounding, just before one starts if possible. A cut through a held aux
     note would crossfade two different phases of it."""
@@ -225,7 +227,7 @@ def _cuts(notes: list[tuple], frames: int) -> list[int]:
         cuts.append(min(set(spots), key=lambda c: (
             sum(a < c + FADE_FRAMES // 2 and b > c - FADE_FRAMES // 2 for a, b in near),
             abs(c - at), c)))
-    return cuts
+    return tuple(cuts)
 
 
 def _matching_trim(own: list[float], reference: list[float]) -> float:

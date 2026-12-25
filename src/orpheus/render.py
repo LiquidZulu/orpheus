@@ -16,6 +16,10 @@ from .takes import Take
 # nobody is listening yet, and large pieces waste less on their lead-in
 CHUNK_S = 10
 PIECE_S = 20
+# How much of the cues it is done with a run leaves in the cache, besides the
+# last. All of a video can be more than a disk keeps up with; what is deleted
+# soon is never written.
+LEAVE_GB = 1
 
 
 def render_video(video_name: str, cue_id: str | None = None,
@@ -31,6 +35,7 @@ def render_video(video_name: str, cue_id: str | None = None,
     if not cues:
         raise KeyError(f"cue '{cue_id}' not found in video '{title}'")
 
+    before = cache.folders()
     scheduler = Scheduler()
     takes = {cid: Take(scheduler, video, cid, chunk_s=CHUNK_S, piece_s=PIECE_S)
              for cid in cues}
@@ -58,8 +63,10 @@ def render_video(video_name: str, cue_id: str | None = None,
                     files = job.write(folder)
                     _say(f"  {folder}/  [{', '.join(files)}]")
                     take.info["stems_out"] = {part: str(f) for part, f in files.items()}
-                # as they go: all of a video at once is more than a disk keeps up with
-                cache.prune({f for t in waiting.values() for f in t.folders()})
+                needed = {f for t in waiting.values() for f in t.folders()}
+                if waiting:
+                    cache.prune(needed, limit_gb=min(LEAVE_GB, cache.LIMIT_GB), others=before)
+                cache.prune(needed)
         if waiting:
             seen = scheduler.wait(seen)
 

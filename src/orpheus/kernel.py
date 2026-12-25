@@ -15,6 +15,13 @@ from pathlib import Path
 from . import paths
 from .errors import RenderError
 
+# Sound is worked on in many large buffers, and by default each comes fresh from
+# the system, page by page: half of the kernel's time. So keep what was freed,
+# and ask for large pages. Where glibc or Linux knows neither, nothing changes.
+_MEMORY = ":".join(f"glibc.malloc.{k}={v}" for k, v in {
+    "mmap_threshold": 4_000_000_000, "trim_threshold": 4_000_000_000,
+    "top_pad": 64 << 20, "hugetlb": 1}.items())
+
 _build_lock = threading.Lock()
 _ready: Path | None = None
 
@@ -144,7 +151,9 @@ def _run(cmd: list, what: str) -> str:
     lines = None
     if sum(map(len, cmd)) > 100_000:  # Linux takes 128 kB in one argument
         cmd, lines = [*cmd[:2], "-"], "\n".join(cmd[2:])
-    proc = subprocess.run(cmd, input=lines, capture_output=True, text=True)
+    given = os.environ.get("GLIBC_TUNABLES")  # comes last, and so wins
+    env = {**os.environ, "GLIBC_TUNABLES": f"{_MEMORY}:{given}" if given else _MEMORY}
+    proc = subprocess.run(cmd, input=lines, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
         raise RenderError(f"{what} failed (exit {proc.returncode}): "
                           f"{proc.stderr.strip()[-800:]}")
