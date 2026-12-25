@@ -106,7 +106,7 @@ async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
     automation.written = {};
     automation.errors = {};
   }
-  store.overrides = saved ? {} : edits.open(songOf(video, cue));
+  store.overrides = saved ? {} : edits.open(songOf(video, cue), data.draft);
   for (const { items } of catalog.controls) {
     for (const { path } of items.flatMap(settingsIn)) {
       store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
@@ -117,7 +117,10 @@ async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
     `${video} / ${cue} — ${c.genre}, ${c.duration}s` + (c.notes ? ` — ${c.notes}` : "");
   showWarnings(data.warnings);
   desk.show(data.tracks, state.docSpec);
-  if (saved) edits.rebase(saved, store.base);
+  if (saved) {
+    Object.assign(remote, { synced: data.draft.overrides, rev: data.draft.rev });
+    edits.rebase(saved, store.base);
+  }
   // the doc may have come to agree with a change since
   for (const [path, value] of Object.entries(store.overrides)) {
     if (same(value, store.base[path])) delete store.overrides[path];
@@ -481,7 +484,7 @@ function setUpPlayer() {
 async function save() {
   try {
     const res = await api("/api/save", {
-      video: state.video, cue: state.cue, overrides: nestedOverrides(),
+      video: state.video, cue: state.cue, overrides: nestedOverrides(), page: remote.id,
     });
     const { solo } = desk;
     await selectCue(state.video, state.cue, { autorender: false, saved: { ...store.base } });
@@ -553,6 +556,7 @@ async function boot() {
   // ready to go on, but quiet: browsers want a click or key before any sound
   player.wantsPlay = false;
   await visit().catch(fail);
+  remote.connect();
 }
 
 boot();

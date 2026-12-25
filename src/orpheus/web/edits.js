@@ -1,5 +1,6 @@
 /* Undo, and unsaved changes that outlive the page. Both are kept per song in the
- * browser, so a refresh, or a look at another song, loses nothing.
+ * browser, so a refresh, or a look at another song, loses nothing. The changes are
+ * also on the server, where others may add to them (remote.js).
  *
  * A step is the whole of `store.overrides` before or after a change, with the
  * panel that was open, so that undoing shows what it undoes. */
@@ -15,13 +16,22 @@ const edits = {
   future: [],
   now: {},
 
-  /* Another song: its unsaved changes, for `store.overrides`. */
-  open(song) {
+  /* Another song: its unsaved changes, for `store.overrides`. `draft` is what
+   * the server has of them. */
+  open(song, draft) {
     this.write();
     let kept = {};
     try { kept = JSON.parse(localStorage.getItem(EDITS_KEY + song)) || {}; } catch { /* start over */ }
     Object.assign(this, { song, past: kept.past || [], future: kept.future || [], now: kept.now || {}, last: null });
-    this.showButtons();
+    Object.assign(remote, { synced: draft.rev ? kept.synced || {} : {}, rev: draft.rev });
+    const merged = remote.merge(draft.overrides, remote.mine()); // both may have changed since
+    remote.synced = draft.overrides;
+    if (!this.equal(merged, this.now)) {
+      this.past.push({ overrides: this.now, at: null });
+      this.future = [];
+      this.now = merged;
+    }
+    this.keep();
     return { ...this.now };
   },
 
@@ -86,6 +96,7 @@ const edits = {
   /* Soon, for a burst of changes; `write` is right now. */
   keep() {
     this.showButtons();
+    remote.push();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.write(), 300);
   },
@@ -100,7 +111,7 @@ const edits = {
       const { now, past, future } = this;
       try {
         return localStorage.setItem(key, JSON.stringify({
-          now, past: past.slice(past.length - Math.min(steps, past.length)),
+          now, synced: remote.synced, past: past.slice(past.length - Math.min(steps, past.length)),
           future: future.slice(future.length - Math.min(steps, future.length)) }));
       } catch { // the browser gives a site about 5 MB: fewer steps, then
         if (!steps) return setStatus("no room in the browser to keep your unsaved changes: save them to the doc", "err");
