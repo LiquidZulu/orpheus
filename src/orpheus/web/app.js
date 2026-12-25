@@ -14,9 +14,11 @@ const state = {
   asking: false,   // a render request is out ...
   askAgain: false, // ... and there should be another after it
   pendingTimer: null,
+  changedAt: -Infinity, // when a setting last changed, other than in a drag
   dryStems: false, // download stems without the master effects
 };
 
+const SETTLE_MS = 60; // changes closer together than this are one
 const MACROS = new Set(["energy", "tension", "brightness", "duration", "seed"]);
 
 function getPath(obj, dotted) {
@@ -159,7 +161,13 @@ store.onchange = (paths = [], live = false, quiet = false) => {
   clearTimeout(state.dragTimer);
   state.dragTimer = null;
   clearTimeout(state.pendingTimer);
-  state.pendingTimer = setTimeout(render, 60);
+  // one change is rendered at once; of many in a row, such as from a key held
+  // down, only what they end at is waited for
+  const quietFor = performance.now() - state.changedAt;
+  state.changedAt = performance.now();
+  if (quietFor > SETTLE_MS) return render();
+  state.renderSeq++; // what is being planned is out of date already
+  state.pendingTimer = setTimeout(render, SETTLE_MS);
 };
 
 /* Let a drag be heard as it goes: one render after another, each given the
