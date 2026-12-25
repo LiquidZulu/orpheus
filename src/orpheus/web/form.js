@@ -350,7 +350,13 @@ const form = {
     const kind = el("select", { "aria-label": "Type" }, ...Object.keys(catalog.section_types).map((value) =>
       el("option", { value, textContent: value })));
     kind.addEventListener("change", () => store.set("sections", identified(this.entries())
-      .map((s, k) => tidy(k === i ? { ...s, type: kind.value, level: undefined } : s))));
+      .map((s, k) => tidy(k === i ? { ...s, type: kind.value, level: undefined, name: undefined } : s))));
+    const called = el("input", { type: "text", className: "name", placeholder: "custom", maxLength: 40, size: 14,
+      title: "sections with the same name share their chords and motif" });
+    called.setAttribute("aria-label", "Name");
+    called.addEventListener("change", () => store.set(`sections.${i}.name`, called.value.trim() || undefined));
+    called.addEventListener("keydown", (e) => { if (e.key === "Enter") called.blur(); });
+    const naming = el("label", {}, "name ", called);
     const button = (text, run) => {
       const b = el("button", { textContent: text });
       b.addEventListener("click", run);
@@ -360,25 +366,79 @@ const form = {
     const gone = button("remove", () => this.remove(i));
     const nodes = [
       el("h1", {}, title, el("span", { className: "hint", textContent: "drag its edges on the timeline to make it longer or shorter" })),
-      el("div", { className: "tools" }, el("label", {}, "type ", kind), like,
+      el("div", { className: "tools" }, el("label", {}, "type ", kind), naming, like,
         button("split in two", () => { const s = desk.sections.find((o) => o.index === i); if (s) this.split(i, s.start + s.length / 2); }), gone),
       el("div", { className: "group" }, el("div", { className: "rows" }, buildControl({
         type: "mood", label: "Mood of this section", path: `sections.${i}.energy`,
         energy: item("energy"), tension: item("tension"), brightness: item("brightness") }))),
       el("div", { className: "group" }, el("h2", {}, "Parts", el("span", { className: "hint",
         textContent: "what plays here, and with what sound; double-click a knob: as in the song" })),
-      el("div", { className: "section-parts" }, ...desk.tracks.map((track) => this.partRow(i, track, still))))];
-    const rows = [...nodes.at(-1).lastChild.children];
+      el("div", { className: "section-parts" }, ...desk.tracks.map((track) => this.partRow(i, track, still))),
+      this.adder(i))];
+    const rows = [...nodes.at(-1).querySelectorAll(".part-row")];
     nodes.show = () => {
       const s = this.sections.find((o) => o.index === i);
       const entry = this.entries()[i];
       title.textContent = s ? `${s.name}, ${clock(s.start)} to ${clock(s.start + s.length)}` : `${entry.type}, left out: the song is too short`;
       kind.value = entry.type;
+      naming.hidden = entry.type !== "custom";
+      if (document.activeElement !== called) called.value = entry.name || "";
       like.disabled = !MOODS.some((name) => this.has({ i, name }));
       gone.disabled = this.entries().length < 2;
       rows.forEach((row) => row.show());
     };
     return nodes;
+  },
+
+  /* ------------------------------------------------------------- added parts
+   * A part of the song like the others, but off: it plays in the sections that want it. */
+  adder(i) {
+    const option = (value, text) => el("option", { value, textContent: text.replaceAll("_", " ") });
+    const add = el("select", { className: "add", "aria-label": "Add a part" }, option("", "+ add a part…"),
+      ...(catalog.patches.length ? [el("optgroup", { label: "Synths" }, ...catalog.patches.map((p) => option(`${p.kit ? "kit" : "synth"}:${p.name}`, p.name)))] : []),
+      ...Object.entries(catalog.instruments).map(([label, names]) =>
+        el("optgroup", { label }, ...names.map((n) => option(`${label}:${n}`, n)))),
+      el("optgroup", { label: "Drums" }, option("kit:", "soundfont kit")));
+    add.addEventListener("change", () => {
+      const [kind, sound] = add.value.split(":");
+      add.value = "";
+      const patch = kind === "kit" || kind === "synth";
+      this.addPart(i, sound || "drum_kit", {
+        role: kind === "kit" ? "drums" : ROLE_OF[kind] || "melody",
+        ...(patch ? sound && { aux_patch: sound } : { instrument: sound }) });
+    });
+    return add;
+  },
+
+  addPart(i, sound, settings) {
+    const base = sound.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^[^a-z]+/, "").slice(0, 34) || "part";
+    const taken = new Set(["texture", ...desk.tracks.map((t) => t.name), ...Object.keys(state.docSpec.parts)]);
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}_${n}`;
+    store.setAll({ ...Object.fromEntries(Object.entries(settings).map(([k, v]) => [`parts.${name}.${k}`, v])),
+                   [`sections.${i}.parts.${name}.enabled`]: true });
+  },
+
+  /* Without a part, or with only some of its settings, in every section. */
+  stripped(name, keep = []) {
+    if (!this.entries().some((s) => s.parts?.[name])) return {};
+    return { sections: this.entries().map((s) => (!s.parts?.[name] ? s : tidy({ ...s, parts: { ...s.parts,
+      [name]: Object.fromEntries(Object.entries(s.parts[name]).filter(([k]) => keep.includes(k))) } }))) };
+  },
+
+  changeRole(name, role) {
+    // the usual register and level of what it plays now
+    const usual = ["gain", "octave", "velocity", "reverb", "activation", "humanize"]
+      .filter((k) => catalog.roles[role][k] !== undefined).map((k) => [`parts.${name}.${k}`, catalog.roles[role][k]]);
+    store.setAll({ [`parts.${name}.role`]: role, ...Object.fromEntries(usual),
+                   ...this.stripped(name, ["enabled", "gain", "aux_patch"]) });
+  },
+
+  removePart(name) {
+    for (const p of Object.keys(store.overrides)) if (p.startsWith(`parts.${name}.`)) delete store.overrides[p];
+    const mine = (l) => l.knob.startsWith(`parts.${name}.`);
+    store.setAll({ [`parts.${name}.role`]: state.docSpec.parts[name] ? "" : undefined, ...this.stripped(name),
+                   ...(automation.lanes.some(mine) && { automation: automation.lanes.filter((l) => !mine(l)) }) });
   },
 
   /* One part in one section: whether it plays, its sound, volume, octave and pattern. */
@@ -422,6 +482,18 @@ const form = {
     });
     const label = el("b");
     const row = el("div", { className: "part-row" }, label, plays, sound, ...turns, ...how);
+    if (track.added) {
+      const role = el("select", { "aria-label": `${name}: role`, title: "what this part plays, in all sections" },
+        ...Object.keys(catalog.roles).map((r) => option(r, ROLES[r])));
+      role.value = track.role;
+      role.addEventListener("change", () => this.changeRole(name, role.value));
+      const gone = el("button", { textContent: "✕", title: `remove ${partName(name)} from the song` });
+      gone.setAttribute("aria-label", gone.title);
+      gone.addEventListener("click", () => this.removePart(name));
+      row.append(role, gone);
+    }
+    // off in the song, it plays only where a section says so
+    shows.push(() => { plays.options[0].textContent = `as in the song${store.rest(`parts.${name}.enabled`) ? "" : " (off)"}`; });
     row.show = () => {
       label.textContent = partName(name);
       row.style.setProperty("--part", color(name));
@@ -432,6 +504,10 @@ const form = {
   },
 };
 
+/* What an added part can play, and what an instrument of a family most likely does. */
+const ROLES = { pad: "long chords", chords: "chords", bass: "bass line", arp: "arpeggio", melody: "melody", drums: "drums" };
+const ROLE_OF = { Bass: "bass", "Synth pad": "pad", Strings: "pad", "Choir & voice": "pad",
+  "Piano & keys": "chords", Guitar: "chords", "Organ & accordion": "chords" };
 const PHRASE = 4; // bars (composer/clock.py)
 const sum = (list, name) => list.reduce((a, s) => a + s[name], 0);
 
@@ -442,7 +518,7 @@ function tidy(entry) {
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => ENTRY_KEYS.indexOf(a) - ENTRY_KEYS.indexOf(b)));
 }
-const ENTRY_KEYS = ["type", "share", "level", ...MOODS, "id", "parts"];
+const ENTRY_KEYS = ["type", "name", "share", "level", ...MOODS, "id", "parts"];
 
 /* Entries with what their music goes by written down, so that they keep it when others
  * come or go (schema.section_ids). */

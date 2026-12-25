@@ -5,14 +5,22 @@
 const HUES = { pad: 205, chords: 265, bass: 25, arp: 165, melody: 45, drums: 345 };
 const PART_LIGHT = 62;
 
+/* An added part's hue: by its name, and away from those of the usual ones. */
+function hueOf(part) {
+  if (part in HUES) return HUES[part];
+  let h = 7;
+  for (const c of part) h = (h * 31 + c.charCodeAt(0)) % 9973;
+  return [95, 300, 5, 232, 65, 125, 185, 320][h % 8];
+}
+
 /* How the user likes a part to look: { name, color, height }. */
 const partLook = (part) => store.rest(`parts.${part}.look`) || {};
-const partName = (part) => partLook(part).name || part;
+const partName = (part) => partLook(part).name || part.replaceAll("_", " ");
 
 /* A part's colour as [hue, saturation, light], the user's or its own. */
 function tone(part) {
   const own = partLook(part).color;
-  if (!own) return [HUES[part], 60, PART_LIGHT];
+  if (!own) return [hueOf(part), 60, PART_LIGHT];
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(own.slice(i, i + 2), 16) / 255);
   const [hi, lo] = [Math.max(r, g, b), Math.min(r, g, b)];
   const [l, d] = [(hi + lo) / 2, hi - lo];
@@ -58,7 +66,15 @@ const desk = {
     this.tracks = tracks;
     for (const track of tracks) this.adoptDefaults(track, docSpec);
     for (const track of tracks) automation.learn(Object.values(track.groups).flat(), `parts.${track.name}.`);
-    if (!this.lanes.size) for (const track of tracks) this.addLane(track);
+    for (const track of tracks) if (!this.lanes.has(track.name)) this.addLane(track);
+    for (const [name, { head, lane }] of this.lanes) {
+      if (tracks.some((t) => t.name === name)) continue;
+      head.remove();
+      lane.remove();
+      this.lanes.delete(name);
+      this.solo.delete(name);
+      if (this.selected === name) this.selected = null;
+    }
     this.refresh();
     refreshControls();
   },
@@ -79,7 +95,8 @@ const desk = {
 
   /* A knob nobody set stands at its own default. */
   adoptDefaults(track, docSpec) {
-    const part = docSpec.parts[track.name];
+    const inDoc = docSpec.parts[track.name];
+    const part = inDoc || catalog.roles[track.role];
     for (const path of Object.keys(store.base)) {
       if (path.startsWith(`parts.${track.name}.synth.`)) delete store.base[path];
     }
@@ -89,12 +106,14 @@ const desk = {
       ? store.overrides[path] : part.aux_patch) || "");
     for (const s of Object.values(track.groups).flat().flatMap(settingsIn)) {
       if (!s.path.startsWith("parts.")) continue; // the song's own, such as its energy
-      const own = getPath(docSpec, s.path);
-      if (!("default" in s)) store.base[s.path] = own ?? "";
+      const own = getPath(inDoc, s.path.split(".").slice(2).join("."));
+      // what an added part has if nobody said
+      if (!("default" in s)) store.base[s.path] = own ?? getPath(catalog.roles[track.role], s.path.split(".").slice(2).join(".")) ?? "";
       else store.base[s.path] = docSound && typeof own === "number" ? own : s.default;
     }
     store.base[path] = part.aux_patch || "";
     if (track.source.instrument) store.base[track.source.instrument] = part.instrument;
+    if (track.added) store.base[`parts.${track.name}.role`] = inDoc?.role;
     store.base[`parts.${track.name}.enabled`] = !!part.enabled;
     store.base[`parts.${track.name}.look`] = part.look || {};
     if (track.pattern) store.base[track.pattern.path] = part.grid ?? null;
@@ -244,7 +263,10 @@ const desk = {
     for (const e of [lane.head, lane.lane]) e.dataset.height = partLook(track.name).height || "normal";
     const effects = (store.rest(`parts.${track.name}.chain`) || []).filter((e) => !e.off).length;
     lane.sound.textContent = track.sound.replaceAll("_", " ") + (effects ? ` + ${effects} fx` : "");
-    lane.mute.classList.toggle("on", !on);
+    lane.mute.classList.toggle("on", !somewhere);
+    lane.mute.classList.toggle("some", somewhere && !on);
+    lane.mute.title = on || !somewhere ? "part off (saved with the doc)"
+      : "plays only in sections that turn it on. Click: in the whole song, by its energy";
     lane.mute.setAttribute("aria-pressed", !on);
     lane.solo.classList.toggle("on", solo);
     lane.solo.setAttribute("aria-pressed", solo);
@@ -258,6 +280,7 @@ const desk = {
   setSong({ notes, sections, duration, bpm, barTimes }) {
     Object.assign(this, { notes, sections, duration, bpm, barTimes });
     form.show();
+    if (/^section:/.test(this.selected)) this.showEditor(); // its name and times
     this.drawLanes();
   },
 
@@ -307,7 +330,7 @@ const desk = {
     if (!notes?.length) return;
     // drums get a row per drum; the rest is by pitch
     const pitches = [...new Set(notes.map((n) => n[2]))].sort((a, b) => a - b);
-    const row = name === "drums" ? new Map(pitches.map((p, i) => [p, i])) : null;
+    const row = this.tracks.find((t) => t.name === name)?.role === "drums" ? new Map(pitches.map((p, i) => [p, i])) : null;
     const lo = pitches[0];
     const span = Math.max(row ? pitches.length : pitches.at(-1) - lo + 1, 8);
     const tall = Math.max(2, h / span - 0.5);
@@ -398,7 +421,7 @@ const desk = {
     editor.hidden = !track;
     if (!track) { this.shape = null; return; }
     // rebuilt only when it has different controls, so a dial keeps its focus
-    const shape = JSON.stringify([track.name, track.sound, track.groups.Sound.length]);
+    const shape = JSON.stringify([track.name, track.role, track.sound, track.groups.Sound.length]);
     if (shape !== this.shape) {
       this.shape = shape;
       const path = `parts.${track.name}.look`;
@@ -417,8 +440,9 @@ const desk = {
 
   showSection(editor, i) {
     editor.hidden = false;
-    if (this.shape !== `section:${i}`) {
-      this.shape = `section:${i}`;
+    const shape = `section:${i}/${this.tracks.map((t) => `${t.name}:${t.role}`)}`;
+    if (this.shape !== shape) {
+      this.shape = shape;
       this.panel = form.editor(i);
       editor.replaceChildren(...this.panel);
     }

@@ -968,7 +968,7 @@ function numbered(item, settings, canvas) {
   const knobs = settings.map((k) => {
     const box = knobBox(k, setting(k.path), setting(k.path).reset);
     const part = partOf(k.path);
-    if (part in HUES) box.style.setProperty("--part", color(part));
+    if (part && part !== "texture") box.style.setProperty("--part", color(part));
     return { path: k.path, box };
   });
   return shapeControl(item, settings.map((k) => k.path), canvas,

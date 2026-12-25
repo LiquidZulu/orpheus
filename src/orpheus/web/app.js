@@ -272,6 +272,8 @@ function describeChange([path, value]) {
   if (path === "automation") return value.length ? value.map((l) =>
     `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
   if (path.endsWith(".look")) return "";
+  if (rest === "role") return value ? `+ ${part}` : `without ${part}`;
+  if (part && `parts.${part}.role` in store.overrides && ["instrument", "aux_patch", "enabled"].includes(rest)) return "";
   if (path === "sections") return value.length
     ? `sections ${value.map((s) => Math.round(100 * s.share / sum(value, "share"))).join("/")}%` : "the form's sections";
   if (path.startsWith("toggles.")) return `${rest.replaceAll("_", " ")} ${value ? "on" : "off"}`;
