@@ -49,8 +49,8 @@ class Take:
                  live_overrides: dict | None = None, like: Take | None = None,
                  chunk_s: float = CHUNK_S, solo: frozenset[str] = frozenset(),
                  piece_s: int = PIECE_S):
-        """`like`: an earlier take of the same cue, to judge loudness by until
-        this one is finished. `chunk_s`: the length of a block. `solo`: mix only
+        """`like`: an earlier take of the same cue, to judge loudness by (or by what
+        it was judged by, if it never finished) until this one is finished. `chunk_s`: the length of a block. `solo`: mix only
         these parts, as loud as they are in the whole song. `piece_s`: the length
         of the pieces that a part's track is made in."""
         self._scheduler = scheduler
@@ -117,8 +117,9 @@ class Take:
                          self._fixed_gain)
         self._energies: dict[int, float] = {}
         self._expected_energies: list[float] | None = None
-        ratio = like.loudness_ratio() if like else None
-        self._guess = (ratio, 30) if ratio else (TYPICAL_RATIO, 10)
+        # while a dial is dragged no take gets finished: pass on what they went by
+        self._like_ratio = (like.loudness_ratio() or like._like_ratio) if like else None
+        self._guess = (self._like_ratio, 30) if self._like_ratio else (TYPICAL_RATIO, 10)
         self._make_blocks()
         cache.touch(self.folders())
 
