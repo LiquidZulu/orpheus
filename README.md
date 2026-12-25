@@ -72,6 +72,9 @@ and numbers can be typed. You hear it as you turn.
   harshness of a wave or the length of a kick. Every synth brings its own.
 - **Channel:** equalizer (double-click adds a band, scrolling on one makes it
   narrower), volume, stereo, reverb and drive.
+- **Effects:** a chain of them, in any order: compressor, limiter, ducking, delay, distortion,
+  vocoder and the rest of what Audacity has, made for this. To bring a part forward, a
+  *compressor* does more than the volume.
 - **Pattern** (drums): what the style plays, to draw on. Drag to draw or erase.
 - **Song dials** below: vibe, tempo, harmony, master.
 

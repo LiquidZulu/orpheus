@@ -85,6 +85,29 @@ In the page, `store.get(path)` is where a setting is at the playhead and
 curve. Every knob and picture goes through these two, so none has to know about
 automation.
 
+## Effects
+
+A part's `chain` runs inside the track's own pass of the kernel, between the strip's
+equalizer and its stereo controls: no files of its own, only arithmetic.
+`src/orpheus/effects.py` is the table of effects (settings, how far each one hears back and
+ahead); `native/src/effects/` is what they do; `web/effects.js` is what they look like.
+
+- **A piece must fit its neighbours.** The kernel gets the sound from the frame that
+  `Track._reach` works out by asking each effect, last to first, what it needs
+  (`Ready.back`, `Ready.on`). Followers and filters need until they have settled, echoes
+  as long as they ring, slices and the pitch shifter their grid's last line. Rhythms count
+  from the start of the song.
+- **Levels are relative**: inside a chain 1.0 is the track's usual RMS, measured on its
+  busiest section. Effects that listen to another part (`auto_duck`, `vocoder`) hear it dry,
+  or two of them could wait for each other.
+- **Fast** means eight at a time (`math.rs` for decibels, sines and curves), nothing worked
+  out per sample that moves slowly, and no lookups. `orpheus-dsp profile fx=...` times an
+  effect on ten seconds of sound. Benchmark whole songs in memory (`build` on a tmpfs): on
+  disk one measures the disk.
+
+After changing one, check it from both ends: `cargo test`, and that a track in pieces of 6 s
+is the same as in one piece, with its knobs at rest and moving.
+
 ## Determinism
 
 - `rng.stream(*labels)` hashes label paths (video seed, cue id, cue seed,
@@ -145,6 +168,8 @@ finished change passes through `store.onchange`, which is where a step is made.
 - New dial: one entry in `desk.py` (path must exist in schema).
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).
 - New easing: `EASES` in `automation.py` and in `web/automation.js`.
+- New effect: an entry in `effects.py`, a function in `native/src/effects/`, and a picture in
+  `web/effects.js`.
 - New picture: for one setting, a `look` in `web/looks.js`; for several, a shape
   in `web/shapes.js` and an item naming them in `desk.py`. A setting should look
   like what it does; a plain knob is for what has no picture.

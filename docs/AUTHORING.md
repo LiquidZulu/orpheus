@@ -177,8 +177,9 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 | `humanize` | 0-0.1 timing/velocity looseness |
 | `synth` | the sound's own knobs, see below |
 | `strip` | the part's channel strip, see below |
+| `chain` | effects on the part, see below |
 
-These two are for sound design. Leave them out until a sound needs it: the
+These are for sound design. Leave them out until a sound needs it: the
 defaults are the sound as its maker meant it.
 
 - `synth`, with an `aux_patch`: that patch's knobs, listed with the patches at
@@ -195,6 +196,15 @@ defaults are the sound as its maker meant it.
   and `q` 0.1-12 (higher is narrower). E.g. a muffled, narrow arp that leaves
   room for the piano: `"strip": {"high_cut_hz": 1800, "width": 0.4,
   "eq": [{"type": "peak", "hz": 500, "db": -5, "q": 1}]}`.
+
+- `chain`: up to 12 effects, in order, between the equalizer and the stereo
+  controls. Name the settings that differ from the defaults; the effects are
+  listed at the end of this prompt. E.g. pads that stand in front, breathing with
+  the drums: `"chain": [{"type": "compressor", "makeup_db": 12},
+  {"type": "auto_duck", "part": "drums", "amount_db": -8}]`. `"off": true` keeps one
+  without using it. For `automation`, a setting is `parts.pad.chain.0.makeup_db`.
+  Reach for it when a cue needs it: to bring a part forward, use `compressor`
+  before a higher `gain`.
 
 Part-specific keys:
 
