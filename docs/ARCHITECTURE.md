@@ -161,7 +161,8 @@ Content-addressed under `build/cache/`:
 
 Turning a mix dial re-uses every stem; changing the melody seed re-renders
 one. `cache.py` deletes what was used longest ago past `ORPHEUS_CACHE_GB`
-(default 4). `rm -rf build/cache` is always safe.
+(default 4), and `orpheus render` leaves about 1 GB of its own there, and its last cue.
+`rm -rf build/cache` is always safe.
 
 ## Server
 
