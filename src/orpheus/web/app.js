@@ -260,6 +260,7 @@ function describeChange([path, value]) {
     `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
   if (path.endsWith(".look")) return "";
   if (rest === "grid") return value ? "drums drawn" : "drum style";
+  if (rest === "chain") return value.length ? `${part}: ${value.map((e) => effectOf(e).label.toLowerCase() + (e.off ? " off" : "")).join(" → ")}` : `${part} without effects`;
   if (rest === "eq") return `${part || "master"} eq`;
   if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
   if (rest === "aux_patch") return value ? `${part} ${value}` : "";

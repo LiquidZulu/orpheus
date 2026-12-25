@@ -239,7 +239,8 @@ const desk = {
     lane.title.textContent = partName(track.name);
     lane.head.style.setProperty("--part", color(track.name));
     for (const e of [lane.head, lane.lane]) e.dataset.height = partLook(track.name).height || "normal";
-    lane.sound.textContent = track.sound.replaceAll("_", " ");
+    const effects = (store.rest(`parts.${track.name}.chain`) || []).filter((e) => !e.off).length;
+    lane.sound.textContent = track.sound.replaceAll("_", " ") + (effects ? ` + ${effects} fx` : "");
     lane.mute.classList.toggle("on", !on);
     lane.mute.setAttribute("aria-pressed", !on);
     lane.solo.classList.toggle("on", solo);

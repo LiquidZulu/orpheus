@@ -229,6 +229,10 @@ def cmd_prompt(args) -> int:
         p = docs / doc
         if p.exists():
             sections.append(f"\n{'=' * 60}\n{p.read_text(encoding='utf-8')}")
+    from . import effects
+    sections.append(f"\n{'=' * 60}\n## Effects, for a part's `chain`\n\n"
+                    "Numbers are shown as default (lowest..highest), words with the default first. "
+                    "Levels are relative: 0 dB is how loud the track usually is.\n\n" + effects.guide())
     patches = _patch_catalog()
     if patches:
         sections.append(f"\n{'=' * 60}\n## Installed aux patches and their knobs\n\n"

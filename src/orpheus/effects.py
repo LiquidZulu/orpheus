@@ -68,7 +68,6 @@ class Effect:
     past: Callable[[Values], float] = lambda v: 0.0
     ahead: Callable[[Values], float] = lambda v: 0.0
     slices: Callable[[Values], float] | None = None  # beats to a slice, if it works in slices
-    warning: str = ""
 
 
 _SET = "it is worked out once for the whole song"
@@ -486,6 +485,21 @@ def _cuts(e: Ready, clock: Clock, lo: int, hi: int) -> list[str]:
             break
         k += 1
     return ["cuts=c/" + "/".join(map(repr, cuts))]
+
+
+def slow(chain: list[dict], bpm: float) -> dict[int, str]:
+    """Warnings for the effects of a chain that will be waited for."""
+    out = {}
+    for i, effect in enumerate(chain):
+        kind = EFFECTS[effect["type"]]
+        values = dict(effect)
+        if (beats := SYNC.get(values.get("sync"))) and "time" in values:
+            values["time"] = beats * 60 / bpm
+        past = kind.past(values)
+        if past > 10 and not effect["off"]:
+            out[i] = (f"rings for {past:.0f} s, all of which every piece of the song has to hear: "
+                      "changes take longer to render")
+    return out
 
 
 def guide() -> str:

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import backends, gm, schema, synth
+from . import backends, effects, gm, schema, synth
 from .composer import drums, grid
 
 
@@ -50,7 +50,7 @@ def _select(path: str, label: str, options: list[str]) -> dict:
     return {"path": path, "label": label, "type": "select", "options": options}
 
 
-PARTS = ["pad", "chords", "bass", "arp", "melody", "drums"]
+PARTS = schema.PLAYED
 
 
 def _entries(focus: str | None = None) -> dict:
@@ -163,6 +163,9 @@ def _track(name: str, spec: dict) -> dict:
                         room=[70, 40, 50]),
                 _slider(f"{base}.strip.drive", "Drive", 0, 1, 0.01, look="drive"),
             ],
+            "Effects": [{"type": "chain", "label": "Effects", "path": f"{base}.chain",
+                         "most": effects.MAX_EFFECTS, "slow": effects.slow(
+                             part["chain"], (spec["tempo"]["min"] + spec["tempo"]["max"]) / 2)}],
             "Playing": _playing(name, base),
         },
     }
@@ -211,11 +214,36 @@ def knobs(spec: dict) -> dict[str, dict]:
                     for name, knob in item["band"].items():
                         path = f"{item['path']}.{i}.{name}"
                         out[path] = {**knob, "path": path}
+            elif item.get("type") == "chain":
+                for i, effect in enumerate(_at(spec, item["path"]) or []):
+                    kind = effects.EFFECTS[effect["type"]]
+                    for s in kind.settings:
+                        if isinstance(s, effects.Knob):
+                            path = f"{item['path']}.{i}.{s.name}"
+                            out[path] = _effect_knob(s, path)
             else:
                 look(list(item.values()))
 
     look([SONG, [t["groups"] for t in tracks(spec)]])
     return out
+
+
+def _effect_knob(s: effects.Knob, path: str) -> dict:
+    return _slider(path, s.label, s.min, s.max, s.step, default=s.default, curve=s.curve,
+                   **({"still": s.still} if s.still else {}))
+
+
+def effect_table() -> list[dict]:
+    """All effects with their controls; the page fills in the paths."""
+    def control(s: effects.Knob | effects.Choice | effects.Part) -> dict:
+        if isinstance(s, effects.Knob):
+            return _effect_knob(s, s.name)
+        if isinstance(s, effects.Part):
+            return {**_select(s.name, s.label, PARTS), "part": True, "default": s.default}
+        return {**_select(s.name, s.label, list(s.options)), "default": s.options[0]}
+
+    return [{"name": e.name, "label": e.label, "group": e.group, "about": e.about,
+             "settings": [control(s) for s in e.settings]} for e in effects.EFFECTS.values()]
 
 
 def _at(spec: dict, path: str) -> object:

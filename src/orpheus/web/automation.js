@@ -24,7 +24,7 @@ const SAME_POINT_S = 0.2; // turning a knob this close to a point moves that poi
 
 const automation = {
   knobs: new Map(),  // path -> its item
-  eqs: new Map(),    // path of an equalizer -> its item
+  lists: new Map(),  // path of an equalizer or a chain of effects -> its item
   written: {},       // knob -> values of its code, evenly over the take
   errors: {},        // knob -> what is wrong with its code
   span: 1,           // seconds that `written` covers
@@ -32,22 +32,34 @@ const automation = {
 
   /* Which knobs there are: those in `items`, instead of the known ones under `prefix`. */
   learn(items, prefix = null) {
-    for (const known of [this.knobs, this.eqs]) {
+    for (const known of [this.knobs, this.lists]) {
       for (const path of known.keys()) if (prefix && path.startsWith(prefix)) known.delete(path);
     }
     for (const item of items.flatMap(settingsIn)) {
       if (item.type === "slider") this.knobs.set(item.path, item);
-      if (item.type === "eq") this.eqs.set(item.path, item);
+      if (item.type === "eq" || item.type === "chain") this.lists.set(item.path, item);
     }
   },
 
   /* A knob by its path, or undefined if this song, or this sound, has none. */
   knob(path) {
-    const [, eq, i, name] = path.match(/^(.+\.eq)\.(\d+)\.(\w+)$/) || [];
-    if (!eq) return this.knobs.get(path);
-    const band = this.eqs.get(eq)?.band[name];
-    return band && store.rest(eq)?.[i]
-      ? { ...band, path, label: `band ${+i + 1} ${band.label.replace("narrow ", "")}` } : undefined;
+    const { list, i, name } = this.inList(path);
+    if (!list) return this.knobs.get(path);
+    const entry = this.lists.has(list) && store.rest(list)?.[i];
+    if (!entry) return undefined;
+    if (list.endsWith(".chain")) {
+      const effect = effectOf(entry);
+      const knob = effect.settings.find((s) => s.path === name && s.type === "slider");
+      return knob && { ...knob, path, label: `${effect.label} ${knob.label.toLowerCase()}` };
+    }
+    const band = this.lists.get(list).band[name];
+    return band && { ...band, path, label: `band ${i + 1} ${band.label.replace("narrow ", "")}` };
+  },
+
+  /* A setting that is in a list: which, whose, and its name there. */
+  inList(path) {
+    const [, list, i, name] = path.match(/^(.+\.(?:eq|chain))\.(\d+)\.(\w+)$/) || [];
+    return { list, i: +i, name };
   },
 
   title(path) {
@@ -104,9 +116,9 @@ const automation = {
   /* What a setting is right now, given what it is set to. */
   over(path, value) {
     if (path === "automation" || !this.lanes.length) return value;
-    if (this.eqs.has(path)) {
-      return value?.map((band, i) => Object.fromEntries(Object.entries(band).map(([name, v]) =>
-        [name, name === "type" ? v : this.over(`${path}.${i}.${name}`, v)])));
+    if (this.lists.has(path)) {
+      return value?.map((entry, i) => Object.fromEntries(Object.entries(entry).map(([name, v]) =>
+        [name, typeof v === "number" ? this.over(`${path}.${i}.${name}`, v) : v])));
     }
     const lane = this.active(path);
     return lane ? this.valueAt(lane, this.now) ?? value : value;
@@ -124,11 +136,11 @@ const automation = {
     const points = [];
     const left = {};
     for (const [path, value] of Object.entries(values)) {
-      if (this.eqs.has(path) && value?.length === store.rest(path)?.length) {
+      if (this.lists.has(path) && value?.length === store.rest(path)?.length) {
         const now = store.get(path);
         left[path] = value.map((band, i) => Object.fromEntries(Object.entries(band).map(([name, v]) => {
           const knob = `${path}.${i}.${name}`;
-          if (name === "type" || !this.active(knob)) return [name, v];
+          if (typeof v !== "number" || !this.active(knob)) return [name, v];
           if (!same(v, now[i][name])) points.push([knob, v]);
           return [name, store.rest(path)[i][name]];
         })));
@@ -194,19 +206,21 @@ const automation = {
     this.change(knob, { points: lane.points.filter((_, k) => k !== i) });
   },
 
-  /* An equalizer lost a band: the later ones move up, their automation with them. */
-  withoutBand(eq, i) {
+  /* The lanes once a list is in another order: `order` says for each entry
+   * which one it was. Automation goes along, or goes with what is gone. */
+  reordered(path, order) {
     return this.lanes.flatMap((lane) => {
-      if (!lane.knob.startsWith(`${eq}.`)) return [lane];
-      const [band, name] = lane.knob.slice(eq.length + 1).split(".");
-      return +band === i ? [] : [{ ...lane, knob: +band > i ? `${eq}.${band - 1}.${name}` : lane.knob }];
+      const { list, i, name } = this.inList(lane.knob);
+      if (list !== path) return [lane];
+      const now = order.indexOf(i);
+      return now < 0 ? [] : [{ ...lane, knob: `${path}.${now}.${name}` }];
     });
   },
 
   /* Where a knob stands when nothing moves it. */
   restOf(path) {
-    const [, eq, i, name] = path.match(/^(.+\.eq)\.(\d+)\.(\w+)$/) || [];
-    return eq ? store.rest(eq)[i][name] : store.rest(path);
+    const { list, i, name } = this.inList(path);
+    return list ? store.rest(list)[i][name] : store.rest(path);
   },
 
   /* Turn the knobs on the page along with the music. */
@@ -217,13 +231,15 @@ const automation = {
   },
 
   /* What the right mouse button offers on a knob. */
-  menu(item, many) {
+  menu(item, count) {
+    const many = count > 1 ? count : 0;
     const lane = this.lane(item.path);
     const what = many ? ` ${item.label.toLowerCase()}` : "";
-    if (item.still) return [{ label: `${item.label} cannot be automated: ${item.still}` }];
+    // in a long list, only what can be done (code is a click away in the lane)
+    if (item.still) return many > 4 ? [] : [{ label: `${item.label} cannot be automated: ${item.still}` }];
     if (!lane) {
       return [{ label: `automate${what}`, run: () => this.add(item.path) },
-              { label: `automate${what} with code`, run: () => this.add(item.path, "code") }];
+              ...(many > 4 ? [] : [{ label: `automate${what} with code`, run: () => this.add(item.path, "code") }])];
     }
     return [
       { label: `open “${laneName(lane)}”`, run: () => desk.select(`automation:${lane.knob}`) },
@@ -269,11 +285,12 @@ document.addEventListener("contextmenu", (e) => {
   const known = items.filter(Boolean);
   if (!known.length) return;
   e.preventDefault();
-  openMenu(...at, known.length === 1 ? automation.title(known[0].path) : drawn.querySelector("label").textContent,
-    known.flatMap((item) => automation.menu(item, known.length > 1)));
+  openMenu(...at, known.length === 1 ? automation.title(known[0].path)
+    : (e.target.closest(".card")?.querySelector("b") || drawn.querySelector("label")).textContent,
+    known.flatMap((item) => automation.menu(item, known.length)));
 });
 document.addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#menu")) closeMenu(); }, true);
-window.addEventListener("scroll", closeMenu, true);
+window.addEventListener("scroll", (e) => { if (e.target !== $("#menu")) closeMenu(); }, true);
 window.addEventListener("blur", closeMenu);
 document.addEventListener("keydown", (e) => {
   const menu = $("#menu");

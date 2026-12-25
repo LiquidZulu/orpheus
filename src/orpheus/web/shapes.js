@@ -356,7 +356,7 @@ function equalizer(item) {
   const remove = (i) => {
     selected = null;
     store.setAll({ [item.path]: store.rest(item.path).filter((_, k) => k !== i),
-                   automation: automation.withoutBand(item.path, i) });
+                   automation: automation.reordered(item.path, store.rest(item.path).map((_, k) => k).filter((k) => k !== i)) });
   };
   // the right mouse button is about the point it is on
   canvas.itemsAt = (e) => {
@@ -980,7 +980,7 @@ function numbered(item, settings, canvas) {
 
 const shapes = {
   eq: equalizer, envelope, filter, waveform, mood, arrangement, tempo, stereo,
-  register: register_, echo, fm, hit, faders, pitch: pitchLine,
+  register: register_, echo, fm, hit, faders, pitch: pitchLine, // and chain, from effects.js
 };
 const buildShape = (item) => shapes[item.type](item);
 
