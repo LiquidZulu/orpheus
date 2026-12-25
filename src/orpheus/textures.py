@@ -1,88 +1,83 @@
 """Deterministic ambient texture synthesis (vinyl, tape, rain).
 
 Generated directly in numpy from seeded PCG64 streams: same seed, same
-noise, every time, on every machine.
+noise, every time, on every machine. Each texture is a seamless loop, so
+one short render serves a song of any length, read from anywhere.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from . import rng as orng
-from .audio import SR
+from .constants import SR
+
+LOOP = 1 << 21  # frames, about 48 s; a power of two keeps the FFTs fast
 
 
 def _gen(seed_labels: tuple, name: str) -> np.random.Generator:
     return np.random.Generator(np.random.PCG64(orng.seed_int(*seed_labels, "texture", name)))
 
 
-def _shape_spectrum(x: np.ndarray, lo_hz: float, hi_hz: float,
-                    tilt: float = 0.0) -> np.ndarray:
-    """FFT band-shaping with soft edges; tilt<0 darkens (1/f-style)."""
-    n = x.shape[0]
-    spec = np.fft.rfft(x, axis=0)
-    freqs = np.fft.rfftfreq(n, 1.0 / SR)
-    gain = np.ones_like(freqs)
-    gain *= 1.0 / (1.0 + np.exp(-(freqs - lo_hz) / (lo_hz * 0.25 + 1.0)))
+def _noise(g: np.random.Generator, lo_hz: float, hi_hz: float,
+           tilt: float) -> np.ndarray:
+    """Peak-normalized noise in a band with soft edges; tilt<0 darkens
+    (1/f-style). Shaped by FFT, which makes it wrap around without a seam."""
+    x = g.standard_normal((LOOP, 2), dtype=np.float32)
+    freqs = np.fft.rfftfreq(LOOP, 1.0 / SR)
+    gain = 1.0 / (1.0 + np.exp(-(freqs - lo_hz) / (lo_hz * 0.25 + 1.0)))
     gain *= 1.0 / (1.0 + np.exp((freqs - hi_hz) / (hi_hz * 0.25 + 1.0)))
-    if tilt != 0.0:
-        with np.errstate(divide="ignore"):
-            gain *= np.where(freqs > 20.0, (freqs / 1000.0) ** tilt, 0.0)
-    spec *= gain[:, None]
-    out = np.fft.irfft(spec, n=n, axis=0).astype(np.float32)
-    peak = float(np.max(np.abs(out))) or 1.0
-    return out / peak
+    with np.errstate(divide="ignore"):
+        gain *= np.where(freqs > 20.0, (freqs / 1000.0) ** tilt, 0.0)
+    out = np.fft.irfft(np.fft.rfft(x, axis=0) * gain[:, None].astype(np.float32),
+                       n=LOOP, axis=0)
+    return out / np.max(np.abs(out))
 
 
-def vinyl(length: int, labels: tuple) -> np.ndarray:
-    g = _gen(labels, "vinyl")
-    hiss = g.standard_normal((length, 2)).astype(np.float32)
-    hiss = _shape_spectrum(hiss, 200, 4200, tilt=-0.8) * 0.3
-    crackle = np.zeros((length, 2), dtype=np.float32)
-    n_pops = max(4, int(length / SR * 7))
-    pos = g.integers(0, max(1, length - 400), n_pops)
-    amp = g.uniform(0.15, 1.0, n_pops) ** 2
-    side = g.uniform(0.3, 1.0, (n_pops, 2))
-    kernel = (np.exp(-np.arange(220) / 30.0)
-              * np.cos(np.arange(220) * 0.9)).astype(np.float32)
-    for p, a, s in zip(pos, amp, side):
-        seg = min(220, length - int(p))
-        crackle[int(p):int(p) + seg] += (a * kernel[:seg])[:, None] * s
-    return hiss + crackle * 0.8
+def _scatter(kernel: np.ndarray, at: np.ndarray, amps: np.ndarray) -> np.ndarray:
+    """Copies of a mono `kernel` at frames `at`, with (left, right) `amps`,
+    wrapping around the loop's end."""
+    out = np.zeros((LOOP + len(kernel), 2), dtype=np.float32)
+    for p, a in zip(at, amps):
+        out[p:p + len(kernel)] += kernel[:, None] * a
+    out[:len(kernel)] += out[LOOP:]
+    return out[:LOOP]
 
 
-def tape(length: int, labels: tuple) -> np.ndarray:
-    g = _gen(labels, "tape")
-    x = g.standard_normal((length, 2)).astype(np.float32)
-    return _shape_spectrum(x, 80, 5500, tilt=-1.0)
+def vinyl(g: np.random.Generator) -> np.ndarray:
+    hiss = _noise(g, 200, 4200, tilt=-0.8)
+    n = int(LOOP / SR * 7)
+    amps = g.uniform(0.15, 1.0, (n, 1)) ** 2 * g.uniform(0.3, 1.0, (n, 2))
+    t = np.arange(220)
+    pop = np.exp(-t / 30.0) * np.cos(t * 0.9)
+    return hiss * 0.3 + _scatter(pop, g.integers(0, LOOP, n), amps) * 0.8
 
 
-def rain(length: int, labels: tuple) -> np.ndarray:
-    g = _gen(labels, "rain")
-    bed = g.standard_normal((length, 2)).astype(np.float32)
-    bed = _shape_spectrum(bed, 500, 4500, tilt=-0.4)
-    # slow swells so it breathes
-    t = np.arange(length, dtype=np.float32) / SR
-    lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.05 * t + float(g.uniform(0, 6.28)))
-    drops = np.zeros((length, 2), dtype=np.float32)
-    n_drops = int(length / SR * 25)
-    if n_drops:
-        pos = g.integers(0, max(1, length - 300), n_drops)
-        amp = g.uniform(0.05, 0.5, n_drops) ** 2
-        kernel = (np.exp(-np.arange(140) / 18.0)
-                  * np.sin(np.arange(140) * 0.6)).astype(np.float32)
-        ch = g.integers(0, 2, n_drops)
-        for p, a, c in zip(pos, amp, ch):
-            seg = min(140, length - int(p))
-            drops[int(p):int(p) + seg, c] += a * kernel[:seg]
-    return bed * lfo[:, None] * 0.8 + drops
+def tape(g: np.random.Generator) -> np.ndarray:
+    return _noise(g, 80, 5500, tilt=-1.0)
+
+
+def rain(g: np.random.Generator) -> np.ndarray:
+    bed = _noise(g, 500, 4500, tilt=-0.4)
+    # slow swells so it breathes: whole ones, for the loop
+    phase = 2 * np.pi * 2 * np.arange(LOOP) / LOOP + g.uniform(0, 6.28)
+    bed *= (0.75 + 0.25 * np.sin(phase)).astype(np.float32)[:, None]
+    n = int(LOOP / SR * 25)
+    side = g.integers(0, 2, n)
+    amps = g.uniform(0.05, 0.5, (n, 1)) ** 2 * np.stack([side == 0, side == 1], axis=1)
+    t = np.arange(140)
+    drop = np.exp(-t / 18.0) * np.sin(t * 0.6)
+    return bed * 0.8 + _scatter(drop, g.integers(0, LOOP, n), amps)
 
 
 TEXTURES = {"vinyl": vinyl, "tape": tape, "rain": rain}
 
 
-def render_texture(kind: str, length: int, labels: tuple) -> np.ndarray | None:
-    fn = TEXTURES.get(str(kind).lower())
-    if fn is None:
-        return None
-    return fn(length, labels)
+def write_loop(kind: str, labels: tuple, path: Path) -> None:
+    """Render a texture as raw interleaved f32 stereo with an RMS of 1, so a
+    gain on it is a level."""
+    x = TEXTURES[kind](_gen(labels, kind))
+    x = x / np.sqrt(np.mean(np.square(x, dtype=np.float64)))
+    x.astype("<f4").tofile(path)

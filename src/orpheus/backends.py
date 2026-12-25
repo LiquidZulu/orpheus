@@ -14,26 +14,33 @@ Discovery (first match wins):
 Patches live in <repo>/aux/patches/<name>.js.
 
 The renderer contract is documented in docs/AUX.md. In short:
-  $ <render-cmd> job.json out.wav
-where job.json describes bpm, duration and the note events, and out.wav
-must come back as 44.1 kHz stereo PCM, deterministically.
+  $ <render-cmd> --serve
+stays running and renders sections of jobs, asked for on stdin. A job
+describes bpm, duration and the note events of one stem.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
 import subprocess
+import threading
+from collections import deque
+from concurrent.futures import Future
 from pathlib import Path
 
 from . import paths
+from .automation import Curve, Setting
 from .constants import SR
 from .midi import Note
-from .synth import RenderError
+from .scheduler import WORKERS
+from .errors import RenderError
 
 JOB_FORMAT = "orpheus-aux-stem"
 JOB_VERSION = 1
+PROTOCOL = 4
 
 
 def aux_render_cmd() -> list[str] | None:
@@ -66,7 +73,8 @@ def resolve_patch(name: str) -> Path | None:
 
 
 def build_job(patch: str, notes: list[Note], bpm: float,
-              duration_s: float, tail_s: float, is_drums: bool) -> bytes:
+              duration_s: float, tail_s: float, is_drums: bool,
+              params: dict | None = None, curves: dict | None = None) -> bytes:
     """Serialize a render job. Stable key order => stable cache hashing."""
     job = {
         "format": JOB_FORMAT,
@@ -87,27 +95,127 @@ def build_job(patch: str, notes: list[Note], bpm: float,
             for n in sorted(notes, key=lambda n: (n.start, n.pitch))
         ],
     }
+    if params:
+        job["params"] = params
+    if curves:
+        job["curves"] = curves
     return json.dumps(job, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def render_stem_aux(job_bytes: bytes, out_wav: Path, work_dir: Path) -> None:
-    cmd = aux_render_cmd()
-    if cmd is None:
-        raise RenderError("aux backend not available (see docs/AUX.md)")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    out_wav.parent.mkdir(parents=True, exist_ok=True)
-    job_path = work_dir / "aux-job.json"
-    job_path.write_bytes(job_bytes)
-    env = dict(os.environ)
-    env["ORPHEUS_AUX_PATCH_DIR"] = str(patch_dir())
-    try:
-        proc = subprocess.run(
-            cmd + [str(job_path), str(out_wav)],
-            capture_output=True, text=True, timeout=600, env=env)
-    except subprocess.TimeoutExpired as e:
-        raise RenderError("aux renderer timed out") from e
-    if proc.returncode != 0:
-        tail = (proc.stderr or proc.stdout or "").strip()[-800:]
-        raise RenderError(f"aux renderer failed (exit {proc.returncode}):\n{tail}")
-    if not out_wav.exists() or out_wav.stat().st_size < 128:
-        raise RenderError("aux renderer produced no audio")
+class AuxRenderer:
+    """The running aux renderer (`<render-cmd> --serve`, docs/AUX.md): one
+    process with a thread per worker, asked for sections of stems."""
+
+    def __init__(self) -> None:
+        cmd = aux_render_cmd()
+        if cmd is None:
+            raise RenderError("aux backend not available (see docs/AUX.md)")
+        env = {**os.environ, "ORPHEUS_AUX_PATCH_DIR": str(patch_dir())}
+        self._proc = subprocess.Popen(
+            [*cmd, "--serve", "--threads", str(WORKERS)], env=env, text=True, bufsize=1,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._lock = threading.Lock()
+        self._ids = itertools.count()
+        self._waiting: dict[int, Future] = {}
+        self._errors: deque[str] = deque(maxlen=20)
+        self._stderr = threading.Thread(target=self._read_errors, daemon=True)
+        self._stderr.start()
+        try:
+            hello = json.loads(self._proc.stdout.readline())
+            protocol, self.build = hello["protocol"], hello["build"]
+        except (ValueError, KeyError, TypeError):
+            protocol = None
+        if protocol != PROTOCOL:
+            self._proc.kill()
+            raise RenderError(
+                "the aux renderer is an old build or did not start. "
+                "Run `orpheus aux-build` (docs/MAINTENANCE.md). " + self._last_words())
+        threading.Thread(target=self._read_replies, daemon=True).start()
+
+    @property
+    def alive(self) -> bool:
+        return self._proc.poll() is None
+
+    def render(self, job: Path, start: int, frames: int, preroll: int,
+               out: Path) -> None:
+        """Frames `start`.. of a job, as raw f32 stereo. Blocks until done."""
+        self._ask(job=str(job), start=start, frames=frames, preroll=preroll,
+                  out=str(out))
+
+    def describe(self, patch: str) -> dict:
+        """A patch's knobs ("params") and, for a kit, the GM percussion keys it
+        plays ("keys", else None)."""
+        return self._ask(describe=patch)
+
+    def _ask(self, **request) -> dict:
+        future: Future = Future()
+        with self._lock:
+            n = next(self._ids)
+            self._waiting[n] = future
+            try:
+                self._proc.stdin.write(json.dumps({"id": n, **request}) + "\n")
+            except OSError:
+                self._waiting.pop(n, None)
+                raise RenderError(f"the aux renderer died. {self._last_words()}") from None
+        return future.result(timeout=600)
+
+    def _read_replies(self) -> None:
+        for line in self._proc.stdout:
+            reply = json.loads(line)
+            with self._lock:
+                future = self._waiting.pop(reply["id"])
+            if "error" in reply:
+                future.set_exception(RenderError(f"aux patch: {reply['error']}"))
+            else:
+                future.set_result(reply)
+        self._proc.wait()
+        self._stderr.join(timeout=1)
+        with self._lock:
+            lost, self._waiting = self._waiting, {}
+        for future in lost.values():
+            future.set_exception(RenderError(f"the aux renderer died. {self._last_words()}"))
+
+    def _read_errors(self) -> None:
+        for line in self._proc.stderr:
+            self._errors.append(line)
+
+    def _last_words(self) -> str:
+        return "".join(self._errors).strip()[-800:]
+
+
+_renderer: AuxRenderer | None = None
+_renderer_lock = threading.Lock()
+
+
+def renderer() -> AuxRenderer:
+    """The aux renderer, started on first use and again if it died."""
+    global _renderer
+    with _renderer_lock:
+        if _renderer is None or not _renderer.alive:
+            _renderer = AuxRenderer()
+        return _renderer
+
+
+_descriptions: dict[tuple[Path, int], dict] = {}
+
+
+def describe_patch(patch: Path) -> dict:
+    """AuxRenderer.describe, remembered until the patch file changes."""
+    key = (patch, patch.stat().st_mtime_ns)
+    if key not in _descriptions:
+        _descriptions[key] = renderer().describe(patch.stem)
+    return _descriptions[key]
+
+
+def patch_settings(patch: Path, knobs: dict) -> dict[str, Setting]:
+    """The settings among `knobs` that this patch has and that change it."""
+    out = {}
+    for p in describe_patch(patch)["params"]:
+        value = knobs.get(p["name"], p["default"])
+        if isinstance(value, Curve):
+            out[p["name"]] = value
+            continue
+        value = min(p["max"], max(p["min"], float(value)))
+        if value != p["default"]:
+            out[p["name"]] = value
+    return out

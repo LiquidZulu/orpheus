@@ -16,7 +16,7 @@ Same docs + same seeds ⇒ byte-identical audio, every time.
                 │
          fluidsynth (offline)   GM soundfonts → per-stem audio
                 │
-         fx + mixdown           sox / numpy: reverb, pump, vinyl, master
+         fx + mixdown           native/ (Rust): reverb, pump, vinyl, master
                 │
        build/<video>/<cue>.wav
 ```
@@ -33,7 +33,7 @@ direnv allow     # or: nix develop
 On entry the shell prints a menu of the available commands; type `menu`
 to see it again.
 
-That provides python+numpy, fluidsynth, sox, ffmpeg and two General MIDI
+That provides python+numpy, fluidsynth, cargo, ffmpeg and two General MIDI
 soundfont libraries (GeneralUser GS, FluidR3 — both licensed for
 commercial use). Nothing is installed globally.
 
@@ -43,6 +43,7 @@ commercial use). Nothing is installed globally.
 orpheus list                     # what's here
 orpheus render example-video     # render every cue -> build/example-video/
 orpheus render example-video --cue montage
+orpheus render example-video --stems   # also each part in a file of its own
 orpheus serve                    # dial-tweaking UI at http://localhost:7700
 orpheus new genre my-genre       # scaffold docs
 orpheus new video my-video
@@ -52,12 +53,77 @@ orpheus instruments              # all 128 instrument names + drum styles
 
 ### The studio UI (`orpheus serve`)
 
-Pick a video + cue, turn dials (vibe, groove, harmony, instruments, mix,
-color), hit Render (or let auto-render do it) and listen. Stems are
-content-addressed and cached, so most dial changes re-render in a second
-or two. The history list lets you A/B takes. **Save to doc** writes your
-dial changes back into the video JSON as cue `overrides`, so renders from
-the CLI reproduce exactly what you heard.
+Pick a video + cue and listen. Playback starts as soon as the part under the
+playhead is rendered, usually within a second, and rendering spreads outward
+from there. Click anywhere in the tracks to jump, or drag to loop those bars
+(with Shift, exactly what you drag over); click outside the loop, or press Esc,
+to end it. Space plays and pauses. Change something
+while it plays and the music carries on, switching over at the same spot.
+
+Most settings are drawn as what they do: an equalizer over the live spectrum,
+envelopes, drum hits, the level at which each part joins the arrangement. Drag
+their points, or turn the knobs beside them. **Press a knob and drag any way**:
+the cursor hides, never runs out of screen, and comes back where it was. **Shift**
+is ten times finer, Esc takes it back, a double-click returns to the doc's value,
+and numbers can be typed. You hear it as you turn.
+
+- **Tracks:** a lane of notes per part, with its volume and pan. **M** turns a part off, **S** plays it
+  alone (and then *download* gives you just that part). Click its box to open it.
+- **Sound:** pick a synth or an instrument and turn its knobs, such as the
+  harshness of a wave or the length of a kick. Every synth brings its own.
+- **Channel:** equalizer (double-click adds a band, scrolling on one makes it
+  narrower), volume, stereo, reverb and drive.
+- **Effects:** a chain of them, in any order: compressor, limiter, ducking, delay, distortion,
+  vocoder and the rest of what Audacity has, made for this. To bring a part forward, a
+  *compressor* does more than the volume.
+- **Pattern** (drums): what the style plays, to draw on. Drag to draw or erase.
+- **Song dials** below: vibe, tempo, harmony, master.
+
+**Automation: right-click any knob** (or a picture) to have it follow a curve over the
+song. The curve gets a lane under its track: click to add points, drag them (they go to
+the beat; with Shift, anywhere), right-click a line for how it gets from one point to
+the next, double-click a point to remove it. Turning an automated knob puts a point at
+the playhead. **M** mutes the lane, and the knob goes back to where you had set it.
+
+Switch a lane to *code* to write the curve as a JavaScript function instead: `f(t)`
+gets the seconds and returns the knob's value. The names it can use are listed beside
+it, `beat(t)` among them.
+
+**Names and colours:** right-click the box of a track or lane, or open it: name, colour
+and height are at the top.
+
+**Ctrl+Z** undoes and **Ctrl+Shift+Z** (or Ctrl+Y) redoes, up to 100 steps per song. The
+browser remembers them, and the server your unsaved changes, so a refresh loses nothing, and
+the address (`/video/cue#track`) brings you back to where you were.
+
+The history goes back to
+an earlier take, dials included. **Save to doc** writes your changes into the
+video JSON as cue `overrides`, so the CLI renders exactly what you heard, and an
+LLM can go on from there: everything on the page is a line in the docs.
+
+**Stems:** when the song is rendered, *stems…* beside the download gives you its parts as
+separate files, all at once or one at a time, to go on with in other software.
+
+- *As in the song*: put them on tracks at the same volume and they add up to exactly the
+  song. Turn one down, and the rest stays as it was.
+- *Without the master effects*: before the master's equalizer, filters, saturation, wow,
+  reverb, compressor and limiter, to do those yourself. Volumes, each part's own effects and
+  the pump are still in there.
+
+A part that is turned off (**M**) has no stem. They are 32-bit float WAVs: a part alone can
+peak above 0 dB, and in these it doesn't clip. From the command line:
+`orpheus render my-video --stems`, or `--dry` for the second kind, into `<cue>-stems/`.
+
+**Rendering**, on the left: *chunk* is the length of the pieces the song renders
+in (2 s). Smaller ones play sooner after a change, but the whole song takes a
+little longer; the sound is the same. *Behind : ahead* is how much is rendered
+before the playhead for what comes after it.
+
+### An LLM agent beside you
+
+An agent such as Claude Code can do whatever you can do in the studio, on the song you have
+open: "put a slow drift on the detune of the pad". You see it happen, and Ctrl+Z undoes it.
+Start `orpheus serve`, then `claude` in this folder. Others: [docs/AGENTS.md](docs/AGENTS.md).
 
 ### Writing docs with an LLM — start here
 
@@ -96,7 +162,8 @@ instead of GM soundfonts — real synth basses, synthesized drums, tape
 fx. Drop the renderer into `aux/` (gitignored) or set
 `ORPHEUS_AUX_RENDER`; genre docs opt in per-part with `aux_patch` and
 fall back to their GM `instrument` for everyone else. Contract and
-details: `docs/AUX.md`.
+details: `docs/AUX.md`. **After updating auxlang: `orpheus aux-build`**
+(`docs/MAINTENANCE.md`).
 
 ## Layout
 
@@ -105,7 +172,9 @@ genres/        genre design docs (the palette library)
 videos/        per-video cue sheets
 soundfonts/    drop extra .sf2 files here, refer to them by filename
 src/orpheus/   the engine (pure python + numpy, zero pip deps)
+native/        the audio kernel (Rust, zero crates); builds itself on first use
 build/         rendered audio + cache (gitignored)
-docs/          AUTHORING.md (for LLMs), ARCHITECTURE.md (for humans),
+docs/          MAINTENANCE.md (updating things), AUTHORING.md (for LLMs),
+               ARCHITECTURE.md (how it works),
                styles/ (per-artist styleguides behind genre docs)
 ```

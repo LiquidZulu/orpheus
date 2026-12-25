@@ -4,7 +4,7 @@ Private code goes here and is **gitignored** (only this README is
 tracked). See `docs/AUX.md` for the renderer contract.
 
 ```
-aux/render        # executable: <render> job.json out.wav
+aux/render        # executable, written by `orpheus aux-build`
 aux/patches/*.js  # patch files referenced by genre docs' "aux_patch"
 ```
 

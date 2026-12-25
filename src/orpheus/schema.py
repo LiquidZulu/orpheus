@@ -14,7 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import paths, rng
+from . import automation, paths, rng
+from .composer import grid
 
 GENRE_DEFAULTS: dict[str, Any] = {
     "orpheus": 1,
@@ -87,6 +88,11 @@ CUE_DEFAULTS: dict[str, Any] = {
     "overrides": {},
 }
 
+# what a cue has at its top level, and overrides too
+MACROS = ("energy", "tension", "brightness", "duration", "seed", "genre")
+
+PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]  # the parts with notes
+
 # modes ordered bright -> dark, used by the tension macro
 _MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
                   "melodic_minor", "minor", "aeolian", "harmonic_minor",
@@ -114,16 +120,43 @@ _PART_CLAMPS: dict[str, tuple[float, float]] = {
     "variation": (0.0, 1.0), "range": (5, 36), "span": (5, 24),
     "intensity": (0.05, 1.0), "fills": (0.0, 1.0),
 }
+# a part's channel strip: key -> (default, lowest, highest)
+STRIP: dict[str, tuple[float, float, float]] = {
+    "drive": (0.0, 0.0, 1.0),
+    "low_cut_hz": (0, 0, 2000),
+    "high_cut_hz": (20000, 200, 20000),
+    "pan": (0.0, -1.0, 1.0),
+    "width": (1.0, 0.0, 2.0),
+}
+# a band of an `eq`, in a part's strip or fx.master
+EQ_TYPES = ("peak", "low_shelf", "high_shelf")
+EQ_BAND: dict[str, tuple[float, float, float]] = {
+    "hz": (1000, 20, 20000), "db": (0.0, -24.0, 24.0), "q": (0.7, 0.1, 12.0)}
+EQ_MAX_BANDS = 8
 
 
 def deep_merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in override.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
+        # a drum grid is one drawing: never half of one and half of another
+        if k != "grid" and isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = deep_merge(out[k], v)
         else:
             out[k] = copy.deepcopy(v)
     return out
+
+
+def merge_overrides(base: dict, override: dict) -> dict:
+    """deep_merge for docs: a part given another `aux_patch` also loses its
+    `synth` settings, which were for the knobs of the old one."""
+    base = copy.deepcopy(base)
+    parts = override.get("parts")
+    for name, part in (parts.items() if isinstance(parts, dict) else ()):
+        old = (base.get("parts") or {}).get(name)
+        if (isinstance(part, dict) and isinstance(old, dict) and "aux_patch" in part
+                and (part["aux_patch"] or "") != (old.get("aux_patch") or "")):
+            old.pop("synth", None)
+    return deep_merge(base, override)
 
 
 def _default_at(dotted: str) -> Any:
@@ -159,8 +192,11 @@ def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
 
 
 def _sanitize(spec: dict, warnings: list[str]) -> dict:
+    from . import effects  # needs the composer, which needs this
     for dotted, (lo, hi) in _CLAMPS.items():
         _clamp_path(spec, dotted, lo, hi, warnings)
+    master = spec["fx"]["master"]
+    master["eq"] = _eq(master.get("eq"), "fx.master.eq", warnings)
     for pname, part in spec.get("parts", {}).items():
         if not isinstance(part, dict):
             warnings.append(f"parts.{pname}: expected an object; ignoring")
@@ -169,6 +205,10 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
         for key, (lo, hi) in _PART_CLAMPS.items():
             if key in part:
                 _clamp_path(spec, f"parts.{pname}.{key}", lo, hi, warnings)
+        _sanitize_sound(pname, part, warnings)
+        part["chain"] = effects.clean(part.get("chain"), f"parts.{pname}.chain", pname,
+                                      PLAYED, warnings)
+        part["look"] = automation.look(part.get("look"), f"parts.{pname}.look", warnings)
     t = spec.get("tempo", {})
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
@@ -179,6 +219,64 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
         spec["harmony"]["progressions"] = copy.deepcopy(
             GENRE_DEFAULTS["harmony"]["progressions"])
     return spec
+
+
+def _eq(bands: Any, where: str, warnings: list[str]) -> list[dict]:
+    """An equalizer's bands, complete and in range."""
+    if bands is None:
+        return []
+    if not isinstance(bands, list) or not all(isinstance(b, dict) for b in bands):
+        warnings.append(f"{where}: expected a list of bands")
+        return []
+    if len(bands) > EQ_MAX_BANDS:
+        warnings.append(f"{where}: only the first {EQ_MAX_BANDS} bands are used")
+    out = []
+    for band in bands[:EQ_MAX_BANDS]:
+        shape = band.get("type", "peak")
+        if shape not in EQ_TYPES:
+            warnings.append(f"{where}: type is one of {', '.join(EQ_TYPES)}, not {shape!r}")
+            shape = "peak"
+        clean = {"type": shape}
+        for key, (default, lo, hi) in EQ_BAND.items():
+            v = band.get(key, default)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                warnings.append(f"{where}: {key}: expected a number, got {v!r}")
+                v = default
+            clean[key] = min(hi, max(lo, v))
+        out.append(clean)
+    return out
+
+
+def _sanitize_sound(pname: str, part: dict, warnings: list[str]) -> None:
+    """`strip` complete and in range; `synth` a dict of numbers; a valid `grid`."""
+    given = part.get("strip")
+    given = given if isinstance(given, dict) else {}
+    for key in set(given) - set(STRIP) - {"eq"}:
+        warnings.append(f"parts.{pname}.strip: no control called '{key}'")
+    part["strip"] = {}
+    for key, (default, lo, hi) in STRIP.items():
+        v = given.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            warnings.append(f"parts.{pname}.strip.{key}: expected a number, got {v!r}")
+            v = default
+        part["strip"][key] = min(hi, max(lo, v))
+    part["strip"]["eq"] = _eq(given.get("eq"), f"parts.{pname}.strip.eq", warnings)
+
+    synth = part.get("synth")
+    synth = synth if isinstance(synth, dict) else {}
+    part["synth"] = {}
+    for key, v in synth.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            warnings.append(f"parts.{pname}.synth.{key}: expected a number, got {v!r}")
+        else:
+            part["synth"][key] = v
+
+    if part.get("grid") is not None:
+        if isinstance(part["grid"], dict):
+            grid.parse(part["grid"], warnings)
+        else:
+            warnings.append(f"parts.{pname}.grid: expected an object of drum: steps")
+            part["grid"] = None
 
 
 def load_json(path: Path) -> dict:
@@ -240,28 +338,38 @@ def apply_vibes(spec: dict, cue: dict) -> dict:
     tension = min(1.0, max(0.0, float(cue.get("tension", 0.3))))
     brightness = min(1.0, max(0.0, float(cue.get("brightness", 0.5))))
 
-    t = spec["tempo"]
     spec["_derived"] = {
         "energy": energy, "tension": tension, "brightness": brightness,
-        "bpm_hint": t["min"] + (t["max"] - t["min"]) * energy,
     }
 
     # scales are applied downstream (composer/pipeline) so the doc values —
     # and the dials showing them — stay WYSIWYG
-    spec["_derived"]["density_scale"] = 0.6 + 0.8 * energy
-    spec["_derived"]["drum_scale"] = 0.55 + 0.9 * energy
-    spec["_derived"]["lowpass_scale"] = 0.55 + 0.9 * brightness
+    return spec
 
-    # tension picks darker modes from the genre's list and sharpens rhythm
-    modes = spec["key"].get("modes") or ["minor"]
+
+def density_scale(energy: float) -> float:
+    return 0.6 + 0.8 * energy
+
+
+def drum_scale(energy: float) -> float:
+    return 0.55 + 0.9 * energy
+
+
+def lowpass_scale(brightness: float) -> float:
+    return 0.55 + 0.9 * brightness
+
+
+def chromatic(tension: float) -> float:
+    return 0.25 * tension
+
+
+def mode_for(modes: list[str], tension: float) -> str:
+    """Tension picks darker modes from the genre's list."""
     ranked = sorted(
         modes,
         key=lambda m: _MODE_DARKNESS.index(m) if m in _MODE_DARKNESS else 5,
     )
-    idx = round(tension * (len(ranked) - 1))
-    spec["_derived"]["mode_pref"] = ranked[idx]
-    spec["_derived"]["chromatic"] = 0.25 * tension
-    return spec
+    return ranked[round(tension * (len(ranked) - 1))]
 
 
 # keys outside `parts` that may also be given as a list of options
@@ -282,7 +390,7 @@ def resolve_choices(spec: dict, labels: tuple) -> dict:
 
     for pname, part in (spec.get("parts") or {}).items():
         if isinstance(part, dict):
-            for key in list(part):
+            for key in set(part) - {"chain"}:  # that is a list by itself
                 pick(part, key, f"parts.{pname}.{key}")
     for path in _CHOICE_PATHS:
         node = spec
@@ -304,7 +412,7 @@ def resolve_cue(video: dict, cue_id: str,
     cue = deep_merge(CUE_DEFAULTS, cue_raw)
     live = copy.deepcopy(live_overrides or {})
     # vibe macros may be overridden live, at the top level of overrides
-    for macro in ("energy", "tension", "brightness", "duration", "seed", "genre"):
+    for macro in MACROS:
         if macro in live:
             cue[macro] = live.pop(macro)
 
@@ -313,12 +421,13 @@ def resolve_cue(video: dict, cue_id: str,
     genre = load_genre(cue["genre"])
 
     spec = deep_merge(GENRE_DEFAULTS, genre)
-    spec = deep_merge(spec, cue.get("overrides") or {})
-    spec = deep_merge(spec, live)
+    spec = merge_overrides(spec, cue.get("overrides") or {})
+    spec = merge_overrides(spec, live)
     video_seed = str(video.get("seed", video.get("title", "")))
     spec = resolve_choices(spec, (video_seed, cue_id, cue.get("seed", "")))
     spec = _sanitize(spec, warnings)
     spec = apply_vibes(spec, cue)
 
     cue["duration"] = min(1200.0, max(5.0, float(cue.get("duration", 60))))
+    spec["automation"] = automation.clean(spec.get("automation"), cue["duration"], warnings)
     return spec, cue, warnings

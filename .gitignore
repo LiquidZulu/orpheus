@@ -1,4 +1,5 @@
 build/
+native/target/
 .direnv/
 __pycache__/
 *.pyc

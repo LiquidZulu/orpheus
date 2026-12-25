@@ -11,9 +11,16 @@ from . import paths, schema
 
 
 def cmd_render(args) -> int:
-    from . import pipeline
-    pipeline.render_video(args.video, cue_id=args.cue,
-                          out_dir=Path(args.out) if args.out else None)
+    from .render import render_video
+    render_video(args.video, cue_id=args.cue,
+                 out_dir=Path(args.out) if args.out else None,
+                 stems=args.stems or args.dry, dry=args.dry)
+    return 0
+
+
+def cmd_aux_build(args) -> int:
+    from .aux_build import aux_build
+    aux_build(args.checkout)
     return 0
 
 
@@ -23,7 +30,14 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    from . import mcp
+    mcp.bridge(port=args.port)
+    return 0
+
+
 def cmd_check(args) -> int:
+    from .composer import plan
     ok = True
     for name in args.files:
         p = Path(name)
@@ -34,7 +48,9 @@ def cmd_check(args) -> int:
             if "cues" in doc:
                 video = schema.load_video(str(p))
                 for cue in video["cues"]:
-                    _, _, warnings = schema.resolve_cue(video, cue["id"])
+                    spec, resolved, warnings = schema.resolve_cue(video, cue["id"])
+                    if spec["automation"]:  # are its knobs there, does its code run
+                        plan(spec, resolved, str(video.get("seed", video.get("title", ""))), warnings)
                     for w in warnings:
                         print(f"  warn [{cue['id']}]: {w}")
                 print(f"OK  {name} ({len(video['cues'])} cues)")
@@ -93,8 +109,10 @@ def cmd_list(args) -> int:
 def cmd_instruments(args) -> int:
     from . import gm
     from .composer.drums import STYLE_NAMES
-    for i, name in enumerate(gm.PROGRAM_NAMES):
-        print(f"  {i:3d}  {name}")
+    for family, names in gm.FAMILIES.items():
+        print(f"{family}:")
+        for name in names:
+            print(f"  {gm.PROGRAMS[name]:3d}  {name}")
     print("\ndrum styles: " + ", ".join(STYLE_NAMES))
     return 0
 
@@ -218,8 +236,26 @@ def cmd_prompt(args) -> int:
         p = docs / doc
         if p.exists():
             sections.append(f"\n{'=' * 60}\n{p.read_text(encoding='utf-8')}")
+    from . import effects
+    sections.append(f"\n{'=' * 60}\n## Effects, for a part's `chain`\n\n"
+                    "Numbers are shown as default (lowest..highest), words with the default first. "
+                    "Levels are relative: 0 dB is how loud the track usually is.\n\n" + effects.guide())
+    patches = _patch_catalog()
+    if patches:
+        sections.append(f"\n{'=' * 60}\n## Installed aux patches and their knobs\n\n"
+                        "For `aux_patch`, and for `synth` as knob: value. Shown as "
+                        "default (lowest..highest).\n\n" + patches)
     print("\n".join(sections))
     return 0
+
+
+def _patch_catalog() -> str:
+    from . import desk
+    try:
+        return desk.catalog_text()
+    except Exception as e:  # the prompt is useful without it
+        print(f"note: could not list the aux patches: {e}", file=sys.stderr)
+        return ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,11 +268,25 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("video", help="video name (videos/<name>.json) or path")
     r.add_argument("--cue", help="render only this cue id")
     r.add_argument("-o", "--out", help="output directory")
+    r.add_argument("--stems", action="store_true",
+                   help="also write each part to its own WAV; together they are the song")
+    r.add_argument("--dry", action="store_true",
+                   help="stems without the master effects, to mix them yourself")
     r.set_defaults(fn=cmd_render)
 
     s = sub.add_parser("serve", help="start the dial-tweaking web UI")
     s.add_argument("-p", "--port", type=int, default=7700)
     s.set_defaults(fn=cmd_serve)
+
+    m = sub.add_parser("mcp", help="let an LLM agent work in the running studio (docs/AGENTS.md)")
+    m.add_argument("-p", "--port", type=int, default=7700, help="where the studio is")
+    m.set_defaults(fn=cmd_mcp)
+
+    x = sub.add_parser("aux-build",
+                       help="rebuild the aux renderer after updating auxlang")
+    x.add_argument("checkout", nargs="?",
+                   help="path to the auxlang repo (remembered after the first time)")
+    x.set_defaults(fn=cmd_aux_build)
 
     c = sub.add_parser("check", help="validate genre/video docs")
     c.add_argument("files", nargs="+")

@@ -1,99 +1,66 @@
 """Localhost audition server: tweak dials, re-render, listen, save.
 
-Zero dependencies: stdlib http.server with a JSON API. Renders are
-serialized behind a lock; the content-addressed cache makes repeat
-renders of unchanged stems nearly instant.
+Zero dependencies: stdlib http.server with a JSON API.
+
+  POST /api/render     {video, cue, overrides, playhead..., chunk, solo} -> a
+                       take (takes.py) and its tracks (desk.py), at once; its
+                       blocks render from the playhead outward
+  POST /api/playhead   {take, playhead, back, forward}: render from here instead
+  GET  /api/events     ?take=: progress and loudness, as server-sent events
+  GET  /api/notes      ?take=: what each part plays, in seconds
+  GET  /api/block      ?take=&i=: a finished block, raw f32 stereo
+  GET  /api/track      ?take=&part=&i=: a piece of one part's track, likewise
+  GET  /api/wav        ?take=: the finished song
+  POST /api/stems      {take, parts, dry} -> {file}: each part to its own WAV
+                       (exports.py); answers when they are ready
+  GET  /api/stems      ?file=: that one, once: a WAV, or a zip if there are more
+  GET  /<video>/<cue>  the page, on that song
+
+Shared with agents and other pages (drafts.py, pages.py):
+
+  GET  /api/draft      ?video=&cue=: the song's unsaved changes
+  POST /api/draft      {video, cue, set, unset, page}: change some
+  GET  /api/session    ?page=: what others changed, and what an agent asks of the
+                       page, as server-sent events
+  POST /api/page       {page, focus or leave} or {page, n, result or error}
+  POST /mcp            for agents (mcp.py)
+
+Only the take last rendered or played is worked on.
 """
 
 from __future__ import annotations
 
 import json
+import queue
 import re
+import shutil
+import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-from . import gm, paths, pipeline, schema
-from .composer.drums import STYLE_NAMES
+from . import backends, cache, desk, exports, gm, kernel, mcp, paths, schema
+from .drafts import Drafts
+from .exports import safe_name
+from .pages import Pages
+from .scheduler import Scheduler
+from .takes import CHUNK_LIMITS, CHUNK_S, Take
+from .tools import Tools
 
-_render_lock = threading.Lock()
+scheduler = Scheduler()
+takes: dict[str, Take] = {}  # by id, for as long as the studio runs
+latest: dict[tuple[str, str], Take] = {}  # whole ones, by video and cue
+ready: dict[str, exports.Download] = {}  # stems waiting to be fetched
 
-# Declarative dial layout; the UI renders this generically. `path` is a
-# dot-path into live overrides ("" level = cue macro).
-CONTROLS = [
-    {"group": "Vibe", "items": [
-        {"path": "energy", "label": "Energy", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "tension", "label": "Tension", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "brightness", "label": "Brightness", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "duration", "label": "Duration (s)", "type": "slider", "min": 10, "max": 600, "step": 5},
-        {"path": "seed", "label": "Cue seed", "type": "seed"},
-    ]},
-    {"group": "Groove", "items": [
-        {"path": "swing", "label": "Swing", "type": "slider", "min": 0.5, "max": 0.75, "step": 0.01},
-        {"path": "parts.drums.style", "label": "Drum style", "type": "select", "options": STYLE_NAMES},
-        {"path": "parts.drums.intensity", "label": "Drum intensity", "type": "slider", "min": 0.05, "max": 1, "step": 0.05},
-        {"path": "parts.drums.fills", "label": "Fills", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "tempo.min", "label": "Tempo min", "type": "slider", "min": 40, "max": 200, "step": 1},
-        {"path": "tempo.max", "label": "Tempo max", "type": "slider", "min": 40, "max": 200, "step": 1},
-    ]},
-    {"group": "Harmony", "items": [
-        {"path": "harmony.bars_per_chord", "label": "Bars per chord", "type": "slider", "min": 1, "max": 4, "step": 1},
-        {"path": "harmony.extensions", "label": "Extensions", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "harmony.voicing", "label": "Voicing", "type": "select", "options": ["close", "open", "shell"]},
-        {"path": "harmony.contrast", "label": "Contrast", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "energy_curve", "label": "Form", "type": "select", "options": ["arc", "arc_break", "flat", "rise", "fall"]},
-    ]},
-    {"group": "Melody", "items": [
-        {"path": "parts.melody.enabled", "label": "Melody on", "type": "toggle"},
-        {"path": "parts.melody.instrument", "label": "Instrument", "type": "instrument"},
-        {"path": "parts.melody.density", "label": "Density", "type": "slider", "min": 0.05, "max": 1, "step": 0.05},
-        {"path": "parts.melody.rest", "label": "Rest", "type": "slider", "min": 0, "max": 0.9, "step": 0.05},
-        {"path": "parts.melody.variation", "label": "Variation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "parts.melody.octave", "label": "Octave", "type": "slider", "min": 3, "max": 7, "step": 1},
-    ]},
-    {"group": "Instruments", "items": [
-        {"path": "soundfont", "label": "Soundfont", "type": "soundfont"},
-        {"path": "parts.chords.instrument", "label": "Chords", "type": "instrument"},
-        {"path": "parts.chords.pattern", "label": "Chord pattern", "type": "select",
-         "options": ["sustained", "stabs", "pulse", "arpeggio", "strum"]},
-        {"path": "parts.pad.instrument", "label": "Pad", "type": "instrument"},
-        {"path": "parts.bass.instrument", "label": "Bass", "type": "instrument"},
-        {"path": "parts.bass.pattern", "label": "Bass pattern", "type": "select",
-         "options": ["root", "root_fifth", "pulse", "walk", "arp"]},
-        {"path": "parts.arp.enabled", "label": "Arp on", "type": "toggle"},
-        {"path": "parts.arp.instrument", "label": "Arp", "type": "instrument"},
-        {"path": "parts.arp.pattern", "label": "Arp pattern", "type": "select",
-         "options": ["up", "down", "updown", "pedal", "skip", "random"]},
-        {"path": "parts.arp.variation", "label": "Arp variation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-    ]},
-    {"group": "Mix", "items": [
-        {"path": "parts.pad.enabled", "label": "Pad on", "type": "toggle"},
-        {"path": "parts.pad.gain", "label": "Pad", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.chords.enabled", "label": "Chords on", "type": "toggle"},
-        {"path": "parts.chords.gain", "label": "Chords", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.bass.enabled", "label": "Bass on", "type": "toggle"},
-        {"path": "parts.bass.gain", "label": "Bass", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.melody.gain", "label": "Melody", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.arp.gain", "label": "Arp", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "parts.drums.enabled", "label": "Drums on", "type": "toggle"},
-        {"path": "parts.drums.gain", "label": "Drums", "type": "slider", "min": 0, "max": 1.5, "step": 0.05},
-        {"path": "mix.target_rms_db", "label": "Loudness (dB RMS)", "type": "slider", "min": -28, "max": -10, "step": 1},
-    ]},
-    {"group": "Color", "items": [
-        {"path": "fx.master.lowpass_hz", "label": "Lowpass (Hz)", "type": "slider", "min": 800, "max": 18000, "step": 100},
-        {"path": "fx.master.highpass_hz", "label": "Highpass (Hz)", "type": "slider", "min": 20, "max": 300, "step": 5},
-        {"path": "fx.master.reverb", "label": "Reverb", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.compress", "label": "Compress", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.saturation", "label": "Saturation", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.wow_flutter", "label": "Wow / flutter", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "fx.master.pump", "label": "Pump", "type": "slider", "min": 0, "max": 1, "step": 0.05},
-        {"path": "parts.texture.type", "label": "Texture", "type": "select",
-         "options": ["none", "vinyl", "tape", "rain"]},
-        {"path": "parts.texture.gain", "label": "Texture gain", "type": "slider", "min": 0, "max": 0.8, "step": 0.02},
-    ]},
-]
+pages = Pages()
+drafts = Drafts(pages.tell)
+tools = Tools(scheduler, drafts, pages)
 
-MACRO_KEYS = {"energy", "tension", "brightness", "duration", "seed", "genre"}
+# A page of some other site must not reach this one through the browser: not by
+# sending it things, and not by giving its own name to this address.
+OURS = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
 
 
 def _json_response(handler, obj, status=200):
@@ -120,31 +87,44 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ GET
     def do_GET(self):
+        if not self._from_here():
+            return
         path = self.path.split("?")[0]
         if path == "/":
             return self._static("index.html", "text/html")
-        if path in ("/app.js", "/style.css"):
+        if re.fullmatch(r"/\w+\.(js|css)", path):
             ctype = "text/javascript" if path.endswith(".js") else "text/css"
             return self._static(path.lstrip("/"), ctype)
         if path == "/api/catalog":
             return self._catalog()
         if path.startswith("/api/resolve"):
             return self._resolve()
-        if path.startswith("/audio/"):
-            return self._audio(path[len("/audio/"):])
+        if path in ("/api/events", "/api/notes", "/api/block", "/api/track",
+                    "/api/wav"):
+            take = takes.get(self._query().get("take", ""))
+            if take is None:
+                return self.send_error(404)
+            return {"/api/events": self._events, "/api/block": self._block,
+                    "/api/notes": lambda t: _json_response(self, t.notes()),
+                    "/api/track": self._track, "/api/wav": self._wav}[path](take)
+        if path == "/api/draft":
+            q = self._query()
+            return _json_response(self, drafts.get(q.get("video", ""), q.get("cue", "")))
+        if path == "/api/session":
+            return self._session()
+        if path == "/mcp":  # it has nothing to say unasked
+            return self.send_error(405)
+        if path == "/api/stems":
+            return self._download_stems()
+        if re.fullmatch(r"/[^/.]+/?|/(?!api/)[^/]+/[^/]+/?", path):
+            return self._static("index.html", "text/html")  # /video/cue: the page knows
         self.send_error(404)
 
     def _static(self, name: str, ctype: str):
         f = Path(__file__).parent / "web" / name
         if not f.exists():
             return self.send_error(404)
-        body = f.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", f"{ctype}; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send(f.read_bytes(), f"{ctype}; charset=utf-8")
 
     def _catalog(self):
         videos = {}
@@ -162,14 +142,14 @@ class Handler(BaseHTTPRequestHandler):
         _json_response(self, {
             "videos": videos,
             "genres": genres,
-            "controls": CONTROLS,
-            "instruments": gm.PROGRAM_NAMES,
-            "drum_styles": STYLE_NAMES,
+            "controls": desk.SONG,
+            "effects": desk.effect_table(),
+            "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
+            "instruments": gm.FAMILIES,
             "soundfonts": sorted(paths.soundfonts().keys()),
         })
 
     def _query(self) -> dict:
-        from urllib.parse import parse_qs, urlparse
         q = parse_qs(urlparse(self.path).query)
         return {k: v[0] for k, v in q.items()}
 
@@ -178,51 +158,143 @@ class Handler(BaseHTTPRequestHandler):
         try:
             video = schema.load_video(q["video"])
             spec, cue, warnings = schema.resolve_cue(video, q["cue"])
+            tracks = desk.tracks(spec)
         except Exception as e:
             return _json_response(self, {"error": str(e)}, 400)
         _json_response(self, {
             "spec": _strip_private(spec), "cue": cue, "warnings": warnings,
+            "tracks": tracks, "draft": drafts.get(q["video"], q["cue"]),
         })
 
-    def _audio(self, rel: str):
-        rel = rel.replace("\\", "/")
-        if ".." in rel.split("/"):
-            return self.send_error(400)
-        f = (paths.build_dir() / rel).resolve()
-        if not str(f).startswith(str(paths.build_dir().resolve())) or not f.exists():
-            return self.send_error(404)
-        data = f.read_bytes()
-        ctype = "audio/wav"
-        rng_header = self.headers.get("Range")
-        start, end = 0, len(data) - 1
-        status = 200
-        if rng_header:
-            m = re.match(r"bytes=(\d*)-(\d*)", rng_header)
-            if m:
-                if m.group(1):
-                    start = int(m.group(1))
-                if m.group(2):
-                    end = min(int(m.group(2)), end)
-                status = 206
-        chunk = data[start:end + 1]
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Accept-Ranges", "bytes")
-        if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
-        self.send_header("Content-Length", str(len(chunk)))
+    def _events(self, take: Take):
+        """Progress until the take is done, fails, or the listener leaves."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(chunk)
+        seen = -1
+        try:
+            while True:
+                error = take.error()
+                state = {"progress": take.progress(), "gain": take.gain(),
+                         "done": take.done, "error": str(error) if error else None}
+                self.wfile.write(f"data: {json.dumps(state)}\n\n".encode())
+                if take.done or error:
+                    return
+                time.sleep(0.08)  # with small blocks, many finish at once
+                seen = scheduler.wait(seen, timeout=10)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _block(self, take: Take):
+        i = int(self._query().get("i", -1))
+        if not 0 <= i < len(take.blocks) or not take.blocks[i].done:
+            return self.send_error(404)
+        try:
+            data = take.blocks[i].target.read_bytes()[:-8]  # less its energy
+        except FileNotFoundError:
+            return self.send_error(410, "cache was cleared: render again")
+        self._send(data, "application/octet-stream")
+
+    def _track(self, take: Take):
+        q = self._query()
+        track, i = take.tracks.get(q.get("part", "")), int(q.get("i", -1))
+        if track is None or not 0 <= i < len(track.pieces):
+            return self.send_error(404)
+        try:  # there or not, whichever take it was made for
+            self._send(track.pieces[i].target.read_bytes(), "application/octet-stream")
+        except FileNotFoundError:
+            self.send_error(404)
+
+    def _wav(self, take: Take):
+        if not take.done:
+            return self.send_error(409, "still rendering")
+        name = safe_name(f"{take.info['video']}-{take.info['cue']}") + ".wav"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "take.wav"
+            take.export(out)
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(out.stat().st_size))
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{name}"')
+            self.end_headers()
+            try:
+                with open(out, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _make_stems(self, payload: dict):
+        take = takes.get(payload.get("take", ""))
+        if take is None:
+            return _json_response(self, {"error": "unknown take: render again"}, 404)
+        for name in [n for n, d in list(ready.items()) if d.forgotten]:
+            if old := ready.pop(name, None):
+                old.close()
+        try:
+            made = exports.Download(scheduler, take, payload.get("parts"), bool(payload.get("dry")))
+        except Exception as e:
+            return _json_response(self, {"error": str(e)}, 500)
+        ready[made.id] = made
+        _json_response(self, {"file": made.id})
+
+    def _download_stems(self):
+        made = ready.pop(self._query().get("file", ""), None)
+        if made is None:
+            return self.send_error(404)
+        with made:
+            self.send_response(200)
+            self.send_header("Content-Type", made.type)
+            if made.size is not None:  # else it ends when the connection does
+                self.send_header("Content-Length", str(made.size))
+            self.send_header("Content-Disposition", f'attachment; filename="{made.name}"')
+            self.end_headers()
+            try:
+                made.write_to(self.wfile)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _send(self, body: bytes, ctype: str):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the player moved on
 
     # ----------------------------------------------------------------- POST
+    def _from_here(self) -> bool:
+        origin = self.headers.get("Origin")
+        if OURS.fullmatch(self.headers.get("Host", "")) and (
+                origin is None or OURS.fullmatch(origin.removeprefix("http://"))):
+            return True
+        self.send_error(403)
+        return False
+
     def do_POST(self):
+        if not self._from_here():
+            return
         length = int(self.headers.get("Content-Length") or 0)
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
             return _json_response(self, {"error": "invalid JSON body"}, 400)
+        if self.path == "/mcp":
+            return self._mcp(payload)
+        if self.path == "/api/draft":
+            return self._change_draft(payload)
+        if self.path == "/api/page":
+            return self._hear_page(payload)
         if self.path == "/api/render":
             return self._render(payload)
+        if self.path == "/api/playhead":
+            return self._playhead(payload)
+        if self.path == "/api/stems":
+            return self._make_stems(payload)
         if self.path == "/api/save":
             return self._save(payload)
         self.send_error(404)
@@ -231,42 +303,107 @@ class Handler(BaseHTTPRequestHandler):
         try:
             video = schema.load_video(payload["video"])
             overrides = payload.get("overrides") or {}
-            with _render_lock:
-                manifest = pipeline.render_cue(video, payload["cue"], overrides)
-            spec, cue, _ = schema.resolve_cue(video, payload["cue"], overrides)
-            manifest["audio_url"] = "/audio/" + manifest["wav"]
-            manifest["resolved"] = _strip_private(spec)
-            _json_response(self, manifest)
+            song = (payload["video"], payload["cue"])
+            solo = frozenset(payload.get("solo") or ())
+            take = Take(scheduler, video, payload["cue"], overrides,
+                        like=latest.get(song), solo=solo,
+                        chunk_s=float(payload.get("chunk") or CHUNK_S))
+            known = takes.get(take.id)
+            if known and not known.error():
+                known.info = take.info  # sounds the same, but may have other warnings
+                take = known
+            takes[take.id] = take
+            if not solo:
+                latest[song] = take
+            self._work_on(take, payload)
+            _json_response(self, {**take.info, "tracks": desk.tracks(take.spec)})
         except Exception as e:
             _json_response(self, {"error": str(e)}, 500)
 
+    def _playhead(self, payload: dict):
+        take = takes.get(payload.get("take", ""))
+        if take is None:
+            return _json_response(self, {"error": "unknown take: render again"}, 404)
+        self._work_on(take, payload)
+        _json_response(self, {"ok": True})
+
+    def _work_on(self, take: Take, payload: dict):
+        if not scheduler.is_live(take) or not all(
+                b.target.exists() for b in take.blocks if b.done):
+            take.plan_again()
+        take.set_playhead(float(payload.get("playhead", 0)),
+                          back=float(payload.get("back", 1)),
+                          forward=float(payload.get("forward", 2)),
+                          loop=payload.get("loop"))
+        scheduler.focus([take])
+        threading.Thread(target=cache.prune, args=([*take.folders(), *scheduler.folders_aside()],), daemon=True).start()
+
+    def _change_draft(self, payload: dict):
+        try:
+            _json_response(self, drafts.patch(
+                payload["video"], payload["cue"], payload.get("set") or {},
+                payload.get("unset") or [], by=payload.get("page", "")))
+        except Exception as e:
+            _json_response(self, {"error": str(e)}, 500)
+
+    def _session(self):
+        page = self._query().get("page", "")
+        events = pages.join(page)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            while True:
+                try:
+                    line = f"data: {json.dumps(events.get(timeout=10))}"
+                except queue.Empty:
+                    line = ":"  # is anyone there?
+                self.wfile.write(f"{line}\n\n".encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            pages.leave(page, events)
+
+    def _hear_page(self, payload: dict):
+        if payload.get("leave"):
+            pages.leave(payload.get("page", ""))
+        elif payload.get("focus"):
+            pages.focus(payload.get("page", ""))
+        else:
+            pages.answer(payload.get("n"), payload)
+        _json_response(self, {"ok": True})
+
+    def _mcp(self, message: object):
+        reply = mcp.answer(message, tools)
+        if reply is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        _json_response(self, reply)
+
     def _save(self, payload: dict):
         try:
-            name = payload["video"]
-            cue_id = payload["cue"]
-            overrides = payload.get("overrides") or {}
-            vpath = schema.video_path(name)
-            video = schema.load_video(name)
-            for cue in video["cues"]:
-                if cue["id"] == cue_id:
-                    for k in list(overrides):
-                        if k in MACRO_KEYS:
-                            cue[k] = overrides.pop(k)
-                    cue["overrides"] = schema.deep_merge(
-                        cue.get("overrides") or {}, overrides)
-                    break
-            else:
-                raise KeyError(f"cue '{cue_id}' not found")
-            with open(vpath, "w", encoding="utf-8") as f:
-                json.dump(video, f, indent=2)
-                f.write("\n")
+            vpath = drafts.save(payload["video"], payload["cue"], payload.get("overrides") or {},
+                                by=payload.get("page", ""))
             _json_response(self, {"ok": True, "path": str(vpath)})
         except Exception as e:
             _json_response(self, {"error": str(e)}, 500)
 
 
+def _warm_up() -> None:
+    """Have the renderers ready by the first render."""
+    try:
+        kernel.build()
+        if backends.aux_available():
+            backends.renderer()
+    except Exception as e:
+        print(f"  warning: {e}")
+
+
 def serve(port: int = 7700) -> None:
     paths.build_dir().mkdir(parents=True, exist_ok=True)
+    threading.Thread(target=_warm_up, daemon=True).start()
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     print(f"orpheus studio -> http://localhost:{port}")
     print("ctrl-c to stop")

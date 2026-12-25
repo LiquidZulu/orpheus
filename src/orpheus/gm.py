@@ -63,6 +63,33 @@ _GM_NAMES = [
 PROGRAMS: dict[str, int] = {name: i for i, name in enumerate(_GM_NAMES)}
 PROGRAM_NAMES: list[str] = list(_GM_NAMES)
 
+
+def _families() -> dict[str, list[str]]:
+    # by program number: GM's own groups of eight, but for the odd ones out
+    groups = {
+        "Bass": range(32, 40),
+        "Bells & mallets": range(8, 16),
+        "Brass": range(56, 64),
+        "Choir & voice": range(52, 55),
+        "Guitar": range(24, 32),
+        "Organ & accordion": range(16, 24),
+        "Percussion": [47, 55, *range(112, 120)],
+        "Piano & keys": range(0, 8),
+        "Sound effects": range(120, 128),
+        "Strings": [*range(40, 47), *range(48, 52)],
+        "Synth effects": range(96, 104),
+        "Synth lead": range(80, 88),
+        "Synth pad": range(88, 96),
+        "Woodwind": range(64, 80),
+        "World": range(104, 112),
+    }
+    return {family: sorted(_GM_NAMES[i] for i in programs)
+            for family, programs in groups.items()}
+
+
+# For choosing: families and the instruments in them, both alphabetical.
+FAMILIES: dict[str, list[str]] = _families()
+
 # GM percussion key map (channel 10). Only the keys the drum engine uses.
 DRUMS: dict[str, int] = {
     "kick": 36,

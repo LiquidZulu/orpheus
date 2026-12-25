@@ -1,17 +1,20 @@
-/* orpheus studio frontend — plain JS, no dependencies */
+/* orpheus studio: picking a cue, rendering it, history and saving. Plain JS,
+ * no dependencies; loads after the other scripts. */
 "use strict";
 
-const $ = (s) => document.querySelector(s);
+let catalog = null;
 const state = {
-  catalog: null,
   video: null,
   cue: null,
-  base: {},        // dot-path -> value from the resolved doc (dial defaults)
-  overrides: {},   // dot-path -> value the user changed
+  docSpec: null,   // the cue as the docs have it
+  song: null,      // what the player last loaded: "video/cue"
+  chunk: 2,
   history: [],
   renderSeq: 0,
-  busy: false,
+  asking: false,   // a render request is out ...
+  askAgain: false, // ... and there should be another after it
   pendingTimer: null,
+  dryStems: false, // download stems without the master effects
 };
 
 const MACROS = new Set(["energy", "tension", "brightness", "duration", "seed"]);
@@ -27,337 +30,533 @@ function getPath(obj, dotted) {
 
 function nestedOverrides() {
   const out = {};
-  for (const [path, value] of Object.entries(state.overrides)) {
+  for (const [path, value] of Object.entries(store.overrides)) {
     if (MACROS.has(path)) { out[path] = value; continue; }
     const parts = path.split(".");
     let node = out;
-    for (let i = 0; i < parts.length - 1; i++) {
-      node = node[parts[i]] = node[parts[i]] || {};
-    }
-    node[parts[parts.length - 1]] = value;
+    for (const part of parts.slice(0, -1)) node = node[part] ??= {};
+    // looks are merged into the doc's, so what is to go must be said
+    const gone = path.endsWith(".look") ? Object.keys(store.base[path] || {}).map((k) => [k, ""]) : [];
+    node[parts.at(-1)] = gone.length ? { ...Object.fromEntries(gone), ...value } : value;
   }
   return out;
 }
 
 function setStatus(text, cls = "") {
-  const el = $("#status");
-  el.textContent = text;
-  el.className = cls;
+  $("#status").textContent = text;
+  $("#status").className = cls;
 }
 
-async function api(path, opts) {
-  const res = await fetch(path, opts);
+async function api(path, body) {
+  const res = await fetch(path, body && {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
   const data = await res.json();
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
 }
 
-/* ---------------------------------------------------------- controls UI */
-function buildControls() {
-  const root = $("#controls");
-  root.innerHTML = "";
-  for (const group of state.catalog.controls) {
-    const g = document.createElement("div");
-    g.className = "group";
-    g.innerHTML = `<h2>${group.group}</h2><div class="rows"></div>`;
-    const rows = g.querySelector(".rows");
-    for (const item of group.items) rows.appendChild(buildControl(item));
-    root.appendChild(g);
-  }
-  refreshControls();
+/* ------------------------------------------------------------- address
+ * /video/cue#panel, so that a refresh, a bookmark or the back button returns
+ * to what was being worked on. */
+const songOf = (video, cue) => `${video}/${cue}`;
+
+function showAddress() {
+  const path = `/${encodeURIComponent(state.video)}/${encodeURIComponent(state.cue)}`;
+  const url = path + (desk.selected ? `#${encodeURIComponent(desk.selected)}` : "");
+  if (path === location.pathname) history.replaceState(null, "", url);
+  else history[location.pathname === "/" ? "replaceState" : "pushState"](null, "", url);
 }
 
-function buildControl(item) {
-  const wrap = document.createElement("div");
-  wrap.className = "ctl";
-  wrap.dataset.path = item.path;
-  const label = document.createElement("label");
-  label.textContent = item.label;
-  label.title = item.path;
-  wrap.appendChild(label);
-
-  const commit = (value) => {
-    const base = state.base[item.path];
-    if (value === base || (typeof value === "number" && Math.abs(value - base) < 1e-9)) {
-      delete state.overrides[item.path];
-    } else {
-      state.overrides[item.path] = value;
-    }
-    refreshControls();
-    scheduleRender();
-  };
-
-  if (item.type === "slider") {
-    const input = document.createElement("input");
-    input.type = "range";
-    input.min = item.min; input.max = item.max; input.step = item.step;
-    const val = document.createElement("span");
-    val.className = "val";
-    input.addEventListener("input", () => { val.textContent = fmt(+input.value); });
-    input.addEventListener("change", () => commit(+input.value));
-    // marker above the track showing the doc's (initial) value
-    const track = document.createElement("div");
-    track.className = "slider-wrap";
-    const mark = document.createElement("div");
-    mark.className = "base-mark";
-    track.appendChild(mark);
-    track.appendChild(input);
-    wrap.appendChild(track);
-    wrap.appendChild(val);
-  } else if (item.type === "toggle") {
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.addEventListener("change", () => commit(input.checked));
-    wrap.appendChild(input);
-    wrap.appendChild(document.createElement("span"));
-  } else if (item.type === "seed") {
-    const box = document.createElement("div");
-    box.className = "seedbox";
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "(default)";
-    input.addEventListener("change", () => commit(input.value));
-    const dice = document.createElement("button");
-    dice.textContent = "🎲";
-    dice.title = "reroll this cue";
-    dice.addEventListener("click", () => {
-      input.value = Math.random().toString(36).slice(2, 8);
-      commit(input.value);
-    });
-    box.appendChild(input); box.appendChild(dice);
-    wrap.appendChild(box);
-    wrap.appendChild(document.createElement("span"));
-  } else { // select / instrument / soundfont
-    const select = document.createElement("select");
-    const options =
-      item.type === "instrument" ? state.catalog.instruments :
-      item.type === "soundfont" ? state.catalog.soundfonts :
-      item.options;
-    for (const opt of options) {
-      const o = document.createElement("option");
-      o.value = o.textContent = opt;
-      select.appendChild(o);
-    }
-    select.addEventListener("change", () => commit(select.value));
-    wrap.appendChild(select);
-    wrap.appendChild(document.createElement("span"));
-  }
-  return wrap;
+/* What the address asks for: { video, cue, panel }; the first song if it is not there. */
+function readAddress() {
+  const read = (text) => { try { return decodeURIComponent(text); } catch { return ""; } };
+  const [, video, cue] = location.pathname.split("/").map(read);
+  const known = Object.hasOwn(catalog.videos, video) ? video : Object.keys(catalog.videos)[0];
+  const cues = cuesOf(known);
+  return { video: known, cue: known === video && cues.includes(cue) ? cue : cues[0],
+           panel: read(location.hash.slice(1)) || null };
 }
 
-function fmt(v) {
-  if (typeof v !== "number") return String(v);
-  return Math.abs(v) >= 100 ? v.toFixed(0) : (Math.round(v * 100) / 100).toString();
-}
-
-function refreshControls() {
-  for (const wrap of document.querySelectorAll(".ctl")) {
-    const path = wrap.dataset.path;
-    const value = path in state.overrides ? state.overrides[path] : state.base[path];
-    wrap.classList.toggle("changed", path in state.overrides);
-    const input = wrap.querySelector("input[type=range]");
-    const check = wrap.querySelector("input[type=checkbox]");
-    const text = wrap.querySelector("input[type=text]");
-    const select = wrap.querySelector("select");
-    const val = wrap.querySelector(".val");
-    if (input && value !== undefined) { input.value = value; if (val) val.textContent = fmt(value); }
-    const mark = wrap.querySelector(".base-mark");
-    if (mark) {
-      const base = state.base[path];
-      const lo = +input.min, hi = +input.max;
-      if (typeof base === "number" && hi > lo) {
-        const frac = Math.min(1, Math.max(0, (base - lo) / (hi - lo)));
-        // thumb is 14px wide, so its centre travels from 7px to (width - 7px)
-        mark.style.left = `calc(7px + (100% - 14px) * ${frac})`;
-        mark.title = `doc value: ${fmt(base)}`;
-        mark.hidden = false;
-      } else {
-        mark.hidden = true;
-      }
-    }
-    if (check) check.checked = !!value;
-    if (text) text.value = value || "";
-    if (select && value !== undefined) select.value = String(value);
-  }
-  $("#save-btn").disabled = Object.keys(state.overrides).length === 0;
+/* Go where the address says. */
+async function visit(options) {
+  const { video, cue, panel } = readAddress();
+  $("#video-select").value = video;
+  fillSelect($("#cue-select"), cuesOf(video), cue);
+  if (!cue) return;
+  if (video !== state.video || cue !== state.cue) await selectCue(video, cue, options);
+  desk.select(desk.panelFor(panel));
 }
 
 /* --------------------------------------------------------- cue handling */
-function fillSelect(el, items, selected) {
-  el.innerHTML = "";
-  for (const it of items) {
-    const o = document.createElement("option");
-    o.value = o.textContent = it;
-    el.appendChild(o);
-  }
-  if (selected && items.includes(selected)) el.value = selected;
-}
-
-async function selectCue(video, cue, { autorender = true } = {}) {
-  state.video = video;
-  state.cue = cue;
-  state.overrides = {};
+/* `saved`: what `store.base` was, when this is to look at the doc again. */
+async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
+  const again = state.video === video && state.cue === cue;
+  Object.assign(state, { video, cue });
+  showAddress();
+  desk.solo = new Set();
   const data = await api(`/api/resolve?video=${encodeURIComponent(video)}&cue=${encodeURIComponent(cue)}`);
-  state.base = {};
-  for (const group of state.catalog.controls) {
-    for (const item of group.items) {
-      state.base[item.path] = MACROS.has(item.path)
-        ? data.cue[item.path]
-        : getPath(data.spec, item.path);
+  if (state.video !== video || state.cue !== cue) return; // picked another meanwhile
+  state.docSpec = data.spec;
+  store.base = { automation: data.spec.automation };
+  automation.point = null;
+  if (!again) {
+    automation.written = {};
+    automation.errors = {};
+  }
+  store.overrides = saved ? {} : edits.open(songOf(video, cue), data.draft);
+  for (const { items } of catalog.controls) {
+    for (const { path } of items.flatMap(settingsIn)) {
+      store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
     }
   }
   const c = data.cue;
   $("#track-info").textContent =
     `${video} / ${cue} — ${c.genre}, ${c.duration}s` + (c.notes ? ` — ${c.notes}` : "");
   showWarnings(data.warnings);
-  refreshControls();
+  desk.show(data.tracks, state.docSpec);
+  if (saved) {
+    Object.assign(remote, { synced: data.draft.overrides, rev: data.draft.rev });
+    edits.rebase(saved, store.base);
+  }
+  // the doc may have come to agree with a change since
+  for (const [path, value] of Object.entries(store.overrides)) {
+    if (same(value, store.base[path])) delete store.overrides[path];
+  }
+  showUnsaved();
   if (autorender && $("#auto-render").checked) render();
 }
 
 function showWarnings(warnings) {
-  $("#warnings").textContent = (warnings && warnings.length)
+  $("#warnings").textContent = warnings?.length
     ? "doc warnings:\n" + warnings.map((w) => "• " + w).join("\n") : "";
 }
 
-/* -------------------------------------------------------------- render */
-function scheduleRender() {
-  if (!$("#auto-render").checked) return;
-  clearTimeout(state.pendingTimer);
-  state.pendingTimer = setTimeout(render, 500);
+function showUnsaved() {
+  const n = Object.keys(store.overrides).length;
+  $("#save-btn").disabled = $("#reset-btn").disabled = !n;
+  $("#save-btn").textContent = n ? `Save to doc (${n})` : "Save to doc";
 }
 
-async function render() {
+store.onchange = (paths = [], live = false, quiet = false) => {
+  for (const path of paths) {
+    // another synth has other knobs: drop what was set on the old one
+    const [, part] = path.match(/^(parts\.\w+)\.aux_patch$/) || [];
+    const sound = (store.get(path) || "");
+    if (!part || sound === desk.soundOf(part.split(".")[1])) continue;
+    for (const p of Object.keys(store.overrides)) {
+      if (p.startsWith(`${part}.synth.`)) delete store.overrides[p];
+    }
+  }
+  if (!live) edits.commit(paths, quiet);
+  desk.refresh();
+  showUnsaved();
+  if (quiet) return desk.drawLanes(); // it looks different and sounds the same
+  if (!$("#auto-render").checked) return;
+  if (live) return renderWhileDragging();
+  clearTimeout(state.dragTimer);
+  state.dragTimer = null;
+  clearTimeout(state.pendingTimer);
+  state.pendingTimer = setTimeout(render, 60);
+};
+
+/* Let a drag be heard as it goes: one render after another, each given the
+ * time to take over, rather than one per step that all replace each other. */
+function renderWhileDragging() {
+  if (state.dragTimer) return; // one is on its way, and takes what is set then
+  state.dragTimer = setTimeout(() => {
+    state.dragTimer = null;
+    if (state.asking || (player.next && player.wantsPlay)) renderWhileDragging();
+    else render({ live: true });
+  }, 40);
+}
+
+/* -------------------------------------------------------------- render */
+async function render({ live = false } = {}) {
   if (!state.video || !state.cue) return;
+  clearTimeout(state.pendingTimer);
   const seq = ++state.renderSeq;
-  state.busy = true;
-  $("#render-btn").disabled = true;
+  // one request at a time, or a quick hand buries the server in them; the next
+  // goes out with whatever is set by then
+  if (state.asking) { state.askAgain = true; return; }
+  state.asking = true;
   setStatus("rendering…", "busy");
-  const t0 = performance.now();
+  state.renderStart = performance.now();
+  // a new cue starts from the top; a tweaked one goes on where it is
+  const song = `${state.video}/${state.cue}`;
+  const fresh = song !== state.song;
+  if (fresh) setLoop(null);
   try {
-    const manifest = await api("/api/render", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        video: state.video, cue: state.cue, overrides: nestedOverrides(),
-      }),
+    const take = await api("/api/render", {
+      video: state.video, cue: state.cue, overrides: nestedOverrides(),
+      solo: [...desk.solo], chunk: state.chunk,
+      playhead: fresh ? 0 : player.position, ...player.aims,
     });
     if (seq !== state.renderSeq) return; // superseded by a newer render
-    const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    setStatus(`done in ${secs}s (${manifest.stem_cache_hits} cached stems)`);
-    showManifest(manifest);
-    pushHistory(manifest);
-    playUrl(manifest.audio_url);
-    showWarnings(manifest.warnings);
+    if (player.finished) { player.finished = false; player.wantsPlay = true; }
+    // letting go of a knob asks for what is playing already
+    if (take.take !== player.shown?.info.take) player.load(take, fresh ? 0 : null);
+    else showPlayer();
+    showTake(take, song);
+    if (!live) pushHistory(take);
   } catch (e) {
     if (seq === state.renderSeq) setStatus("error: " + e.message, "err");
   } finally {
-    if (seq === state.renderSeq) {
-      state.busy = false;
-      $("#render-btn").disabled = false;
-    }
+    state.asking = false;
+    if (state.askAgain) { state.askAgain = false; render(); }
   }
 }
 
-function showManifest(m) {
-  const stems = Object.entries(m.stems)
-    .map(([n, s]) => `${n}(${s.notes})`).join(" ");
+/* Everything on screen that belongs to a take. */
+async function showTake(take, song) {
+  state.song = song;
+  state.take = take.take;
+  showWarnings(take.warnings);
+  automation.written = take.curves;
+  automation.errors = take.curve_errors;
+  automation.span = take.duration + 3; // automation.TAIL_S
+  desk.show(take.tracks, state.docSpec);
+  const barAt = (bar) => take.bar_times[Math.min(bar, take.bar_times.length - 1)];
   $("#meta").textContent =
-    `${m.bpm} bpm · ${m.key} · ${m.bars} bars\n` +
-    (m.form ? Object.entries(m.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n") + "\n"
-            : `progression: ${m.progression.join(" → ")}\n`) +
-    `stems: ${stems}\n` +
-    `sections: ${m.sections.map((s) => `${s.name}${s.letter ? "(" + s.letter + ")" : ""}×${s.bars / 4}`).join(" ")}`;
+    `${take.bpm} bpm · ${take.key} · ${take.bars} bars\n`
+    + (take.form ? Object.entries(take.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n")
+                 : `progression: ${take.progression.join(" → ")}`)
+    + "\nnotes: " + Object.entries(take.stems).map(([n, s]) => `${n} ${s.notes}`).join(", ");
+  const sections = take.sections.map((s) => ({
+    start: barAt(s.start_bar), length: barAt(s.start_bar + s.bars) - barAt(s.start_bar), mult: s.mult,
+    name: s.name + (s.letter ? ` ${s.letter}` : ""),
+  }));
+  try {
+    const notes = await api(`/api/notes?take=${take.take}`);
+    if (state.take !== take.take) return;
+    const { barTimes } = desk;
+    const beat = 60 / (desk.bpm || take.bpm);
+    desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm, barTimes: take.bar_times });
+    const { loop } = desk; // other bars at another tempo
+    if (loop?.bars && !same(barTimes, take.bar_times)) setLoop(desk.stretch(...middle(loop, beat), true));
+    else desk.showLoop(loop);
+    drawTimeline();
+  } catch (e) {
+    setStatus("error: " + e.message, "err");
+  }
 }
 
-function playUrl(url) {
-  const player = $("#player");
-  player.src = url;
-  player.play().catch(() => {});
-}
-
-function pushHistory(m) {
-  const diff = Object.entries(state.overrides)
-    .map(([k, v]) => `${k.split(".").pop()}=${fmt(v)}`).join(" ") || "doc values";
+/* ------------------------------------------------------------- history */
+function pushHistory(take) {
+  const diff = Object.entries(store.overrides).map(describeChange).filter(Boolean);
+  if (desk.solo.size) diff.unshift(`solo ${[...desk.solo].join(" + ")}`);
+  state.history = state.history.filter((h) => h.take.take !== take.take);
   state.history.unshift({
-    url: m.audio_url, label: `${m.bpm}bpm ${m.key} — ${diff}`, key: m.mix_key,
+    take, song: state.song, video: state.video, cue: state.cue,
+    base: { ...store.base }, overrides: { ...store.overrides }, solo: [...desk.solo],
+    label: `${state.cue}: ${diff.join(", ") || "as in the doc"}`,
   });
-  state.history = state.history.slice(0, 10);
-  const ol = $("#history");
-  ol.innerHTML = "";
-  state.history.forEach((h, i) => {
-    const li = document.createElement("li");
-    li.textContent = h.label;
-    li.classList.toggle("active", i === 0);
-    li.addEventListener("click", () => {
-      playUrl(h.url);
-      ol.querySelectorAll("li").forEach((x) => x.classList.remove("active"));
-      li.classList.add("active");
-    });
-    ol.appendChild(li);
+  state.history = state.history.slice(0, 15);
+  showHistory(state.history[0]);
+}
+
+function describeChange([path, value]) {
+  const [, part, rest] = path.match(/^parts\.(\w+)\.(?:synth\.|strip\.)?(\w+)$/)
+    || [null, "", path.split(".").pop()];
+  if (path === "automation") return value.length ? value.map((l) =>
+    `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
+  if (path.endsWith(".look")) return "";
+  if (rest === "grid") return value ? "drums drawn" : "drum style";
+  if (rest === "chain") return value.length ? `${part}: ${value.map((e) => effectOf(e).label.toLowerCase() + (e.off ? " off" : "")).join(" → ")}` : `${part} without effects`;
+  if (rest === "eq") return `${part || "master"} eq`;
+  if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
+  if (rest === "aux_patch") return value ? `${part} ${value}` : "";
+  if (rest === "instrument") return `${part} ${value.replaceAll("_", " ")}`;
+  return `${part} ${rest.replaceAll("_", " ")} ${fmt(value)}`.trim();
+}
+
+function showHistory(active) {
+  $("#history").replaceChildren(...state.history.map((h) => {
+    const button = el("button", { textContent: h.label });
+    if (h === active) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => recall(h));
+    return el("li", {}, button);
+  }));
+}
+
+/* Back to an earlier take: its sound, and the dials that made it. */
+async function recall(h) {
+  clearTimeout(state.pendingTimer);
+  state.renderSeq++; // a render still being planned must not take over
+  if (h.video !== state.video || h.cue !== state.cue) {
+    $("#video-select").value = h.video;
+    fillSelect($("#cue-select"), cuesOf(h.video), h.cue);
+    await selectCue(h.video, h.cue, { autorender: false });
+  }
+  const samePlace = h.song === state.song;
+  if (!samePlace) setLoop(null);
+  // relative to the doc as it is now: it may have been saved since
+  const values = { ...h.base, ...h.overrides };
+  store.overrides = Object.fromEntries(Object.entries(values).filter(([path, v]) =>
+    (path in h.overrides || path in store.base) && !same(v, store.base[path])));
+  desk.solo = new Set(h.solo);
+  edits.commit();
+  showUnsaved();
+  showTake(h.take, h.song);
+  showHistory(h);
+  player.recall(h.take, samePlace ? null : 0);
+}
+
+/* -------------------------------------------------------------- player */
+const player = new Player({
+  onchange: showPlayer,
+  onerror: (message) => setStatus("error: " + message, "err"),
+});
+
+function clock(s, digits = 0) {
+  const f = 10 ** digits;
+  const whole = Math.floor(s * f + 1e-6) / f;
+  return `${Math.floor(whole / 60)}:${(whole % 60).toFixed(digits).padStart(digits ? 3 + digits : 2, "0")}`;
+}
+
+/* Everything that changes when a take progresses or the transport does. */
+function showPlayer() {
+  const deck = player.shown;
+  $("#play-btn").textContent = player.wantsPlay ? "⏸" : "▶";
+  $("#play-btn").setAttribute("aria-label", player.wantsPlay ? "Pause" : "Play");
+  if (!deck) return;
+  const ready = deck.progress.filter((p) => p === 1).length;
+  $("#rendered").textContent = deck.done ? "rendered"
+    : `${Math.floor(100 * ready / deck.count)}% rendered`
+      + (player.waiting ? " — waiting for the playhead" : "");
+  const link = $("#download");
+  link.hidden = !deck.done;
+  link.textContent = deck.info.solo.length ? "download this part" : "download WAV";
+  link.href = `/api/wav?take=${deck.info.take}`;
+  $("#stems-btn").hidden = !deck.done || !deck.info.parts.length;
+  if (deck.done && state.renderStart) {
+    setStatus(`done in ${((performance.now() - state.renderStart) / 1000).toFixed(1)}s`);
+    state.renderStart = null;
+  }
+  drawTimeline();
+}
+
+/* The parts of the song in files of their own (exports.py). They always come from
+ * the whole song, also while one part is soloed. */
+function stemsMenu() {
+  const { take, parts } = player.shown.info;
+  const { left, bottom } = $("#stems-btn").getBoundingClientRect();
+  const kind = (label, dry) => ({
+    label, checked: state.dryStems === dry,
+    run: () => { state.dryStems = dry; stemsMenu(); },
   });
+  openMenu(left, bottom + 4, "stems, as 32-bit WAV", [
+    kind("as in the song", false),
+    kind("without the master effects", true),
+    { label: "download all (zip)", run: () => downloadStems(take, null) },
+    ...parts.map((name) => ({ label: `download ${name}`, run: () => downloadStems(take, [name]) })),
+  ]);
+}
+
+async function downloadStems(take, parts) {
+  const button = $("#stems-btn");
+  button.disabled = true;
+  button.textContent = "making stems…";
+  try {
+    const { file } = await api("/api/stems", { take, parts, dry: state.dryStems });
+    el("a", { href: `/api/stems?file=${file}`, download: "" }).click();
+  } catch (e) {
+    setStatus("error: " + e.message, "err");
+  } finally {
+    button.disabled = false;
+    button.textContent = "stems…";
+  }
+}
+
+const TIMELINE = { empty: "#1c2330", partial: "#3b4a5c", ready: "#3f7f73" };
+
+function drawTimeline() {
+  const { g, w, h } = sized($("#timeline canvas"));
+  g.fillStyle = TIMELINE.empty;
+  g.fillRect(0, 0, w, h);
+  const deck = player.shown;
+  if (!deck) return;
+  const x = (seconds) => seconds / deck.duration * w;
+  const gap = w / deck.count > 4 ? 1 : 0;
+  deck.progress.forEach((p, i) => {
+    const left = x(i * deck.blockS);
+    const right = x(Math.min((i + 1) * deck.blockS, deck.duration));
+    g.fillStyle = p === 1 ? TIMELINE.ready : TIMELINE.partial;
+    const tall = p * h; // a chunk fills up as its stems finish
+    g.fillRect(left, h - tall, right - left - gap, tall);
+  });
+  g.font = "11px ui-monospace, monospace";
+  g.textBaseline = "middle";
+  for (const s of desk.sections) {
+    g.fillStyle = "#0e1116";
+    g.fillRect(x(s.start), 0, 1, h);
+    g.fillStyle = "#e6ecf5";
+    if (g.measureText(s.name).width + 8 < x(s.length)) g.fillText(s.name, x(s.start) + 5, h / 2);
+  }
+}
+
+/* The moving parts, every frame. */
+function followPlayhead() {
+  const deck = player.shown;
+  const line = $("#playhead");
+  line.hidden = !deck;
+  if (deck) {
+    const at = Math.min(player.position, deck.duration);
+    const lane = $("#timeline");
+    line.style.left = `${lane.offsetLeft + at / deck.duration * lane.clientWidth}px`;
+    $("#time").textContent = `${clock(at)} / ${clock(deck.duration)}`;
+    lane.setAttribute("aria-valuemax", Math.round(deck.duration));
+    lane.setAttribute("aria-valuenow", Math.round(at));
+    lane.setAttribute("aria-valuetext", clock(at));
+    automation.follow(at);
+    drawPictures();
+    pattern.follow(player.sounding ? at : null);
+  }
+  requestAnimationFrame(followPlayhead);
+}
+
+/* Loop a stretch ({ start, end, bars }), or nothing. */
+function setLoop(loop) {
+  if (!loop && !desk.loop) return;
+  desk.loop = loop;
+  player.setLoop(loop && { start: loop.start, end: loop.end });
+  desk.showLoop(loop);
+  const button = $("#unloop");
+  button.hidden = !loop;
+  if (!loop) return;
+  const [first, last] = [Math.round(desk.beatAt(loop.start) / 4) + 1, Math.round(desk.beatAt(loop.end) / 4)];
+  button.textContent = "looping " + (!loop.bars ? `${clock(loop.start)}–${clock(loop.end)}`
+    : first >= last ? `bar ${first}` : `bars ${first}–${last}`) + "  ✕";
+}
+
+/* A stretch drawn in by a little on both sides, so it touches no more bars
+ * than it means to. */
+const middle = ({ start, end }, by) => [start + by, end - by];
+
+/* A number the browser remembers. */
+function remembered(selector, key, fallback, apply) {
+  const input = $(selector);
+  const set = () => {
+    const v = Math.min(+input.max || Infinity, Math.max(+input.min, +input.value || 0));
+    input.value = v;
+    localStorage.setItem(key, v);
+    apply(v);
+  };
+  input.value = localStorage.getItem(key) ?? fallback;
+  set();
+  input.addEventListener(input.type === "range" ? "input" : "change", set);
+}
+
+function setUpPlayer() {
+  $("#play-btn").addEventListener("click", () => player.toggle());
+  desk.onseek = (seconds) => {
+    const { loop } = desk;
+    if (loop && (seconds < loop.start || seconds >= loop.end)) setLoop(null);
+    player.seek(seconds);
+  };
+  desk.onloop = setLoop;
+  $("#unloop").addEventListener("click", () => setLoop(null));
+  desk.onsolo = () => render();
+  $("#stems-btn").addEventListener("click", stemsMenu);
+  const timeline = $("#timeline");
+  desk.makeScrubber(timeline);
+  timeline.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
+    if (step) { e.preventDefault(); player.seek(player.position + step); }
+  });
+  remembered("#volume", "volume", 1, (v) => { player.volume = v ** 2; }); // even steps to the ear
+  remembered("#ratio-back", "ratio-back", 1, (v) => { player.ratio.back = v; });
+  remembered("#ratio-forward", "ratio-forward", 2, (v) => { player.ratio.forward = v; });
+  const { min, max } = catalog.chunk;
+  Object.assign($("#chunk"), { min, max });
+  remembered("#chunk", "chunk", catalog.chunk.default, (v) => {
+    if (v === state.chunk) return;
+    state.chunk = v;
+    if (state.song) render();
+  });
+  new ResizeObserver(() => { desk.drawLanes(); drawTimeline(); desk.showLoop(desk.loop); }).observe($("#arrangement"));
+  requestAnimationFrame(followPlayhead);
 }
 
 /* ---------------------------------------------------------------- save */
 async function save() {
   try {
     const res = await api("/api/save", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        video: state.video, cue: state.cue, overrides: nestedOverrides(),
-      }),
+      video: state.video, cue: state.cue, overrides: nestedOverrides(), page: remote.id,
     });
+    const { solo } = desk;
+    await selectCue(state.video, state.cue, { autorender: false, saved: { ...store.base } });
+    desk.solo = solo;
+    desk.refresh();
     setStatus("saved to " + res.path.split("/").pop());
-    await selectCue(state.video, state.cue, { autorender: false });
   } catch (e) {
     setStatus("save failed: " + e.message, "err");
   }
 }
 
 /* ---------------------------------------------------------------- boot */
+function fillSelect(select, items, selected) {
+  select.replaceChildren(...items.map((it) => el("option", { value: it, textContent: it })));
+  if (selected && items.includes(selected)) select.value = selected;
+}
+
+const cuesOf = (video) => (catalog.videos[video].cues || []).map((c) => c.id);
+
 async function boot() {
   try {
-    state.catalog = await api("/api/catalog");
+    catalog = await api("/api/catalog");
   } catch (e) {
     setStatus("failed to load catalog: " + e.message, "err");
     return;
   }
-  const videos = Object.keys(state.catalog.videos);
+  const fail = (e) => setStatus("error: " + e.message, "err");
+  const videos = Object.keys(catalog.videos);
   const vSel = $("#video-select");
   const cSel = $("#cue-select");
   fillSelect(vSel, videos);
-
-  const cuesOf = (v) =>
-    (state.catalog.videos[v].cues || []).map((c) => c.id);
-
   vSel.addEventListener("change", () => {
     fillSelect(cSel, cuesOf(vSel.value));
-    selectCue(vSel.value, cSel.value);
+    selectCue(vSel.value, cSel.value).catch(fail);
   });
-  cSel.addEventListener("change", () => selectCue(vSel.value, cSel.value));
-  $("#render-btn").addEventListener("click", render);
+  cSel.addEventListener("change", () => selectCue(vSel.value, cSel.value).catch(fail));
+  window.addEventListener("popstate", () => visit().catch(fail));
+  desk.onselect = showAddress;
+  $("#undo-btn").addEventListener("click", () => edits.undo());
+  $("#redo-btn").addEventListener("click", () => edits.redo());
+  $("#render-btn").addEventListener("click", () => render());
   $("#save-btn").addEventListener("click", save);
   $("#reset-btn").addEventListener("click", () => {
-    state.overrides = {};
-    refreshControls();
-    scheduleRender();
+    store.overrides = {};
+    desk.show(desk.tracks, state.docSpec);
+    store.onchange();
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.code === "Space" && e.target.tagName !== "INPUT" && e.target.tagName !== "SELECT") {
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dragging) setLoop(null); });
+  // Space plays and pauses wherever the focus is, before a menu or button can
+  // take it for itself. (They still have Enter.) Only text may contain one.
+  const isSpace = (e) => e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey
+    && !e.target.closest?.(".seedbox input, input.name, textarea");
+  for (const type of ["keydown", "keyup"]) { // buttons act on the way up
+    document.addEventListener(type, (e) => {
+      if (!isSpace(e)) return;
       e.preventDefault();
-      const p = $("#player");
-      if (p.src) p.paused ? p.play() : p.pause();
-    }
-  });
-
-  buildControls();
-  if (videos.length) {
-    fillSelect(cSel, cuesOf(videos[0]));
-    if (cSel.value) await selectCue(videos[0], cSel.value, { autorender: false });
-    setStatus("ready — hit Render");
-  } else {
-    setStatus("no video docs found — create one with: orpheus new video my-video", "err");
+      e.stopPropagation();
+      if (type === "keydown" && !e.repeat) player.toggle();
+    }, true);
   }
+
+  automation.learn(catalog.controls.flatMap((g) => g.items));
+  $("#controls").append(...catalog.controls.map((g) => controlGroup(g.group, g.items)));
+  setUpPlayer();
+  if (!videos.length) {
+    setStatus("no video docs found — create one with: orpheus new video my-video", "err");
+    return;
+  }
+  // ready to go on, but quiet: browsers want a click or key before any sound
+  player.wantsPlay = false;
+  await visit().catch(fail);
+  remote.connect();
 }
 
 boot();

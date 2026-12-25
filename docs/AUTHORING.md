@@ -175,6 +175,36 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 | `reverb` | 0-1 per-stem reverb send |
 | `activation` | 0-1: the stem only plays when the moment-to-moment energy (cue `energy` × section curve) reaches this. Low = always present, high = only at peaks. This is how arrangements build |
 | `humanize` | 0-0.1 timing/velocity looseness |
+| `synth` | the sound's own knobs, see below |
+| `strip` | the part's channel strip, see below |
+| `chain` | effects on the part, see below |
+
+These are for sound design. Leave them out until a sound needs it: the
+defaults are the sound as its maker meant it.
+
+- `synth`, with an `aux_patch`: that patch's knobs, listed with the patches at
+  the end of this prompt if any are installed, e.g.
+  `"synth": {"harshness": 0.4, "brightness": 110}`. Without one, for the GM
+  instrument: `brightness` -1..1, `resonance` 0..1, `attack` 0..6, `decay`
+  -4..4, `release` -4..4 (each step doubles or halves the time), `vibrato`
+  0..1, `detune` -1..1 (1 is a semitone up). All 0 by default.
+  Knobs belong to one sound: don't combine them with a list of `aux_patch`
+  options, unless every option has them with a similar range.
+- `strip`: `drive` 0-1 (harshness for any sound), `low_cut_hz` 0-2000,
+  `high_cut_hz` 200-20000, `pan` -1..1, `width` 0-2 (1 = as it is), and `eq`,
+  up to 8 bands of `type` (`peak`, `low_shelf`, `high_shelf`), `hz`, `db` -24..24
+  and `q` 0.1-12 (higher is narrower). E.g. a muffled, narrow arp that leaves
+  room for the piano: `"strip": {"high_cut_hz": 1800, "width": 0.4,
+  "eq": [{"type": "peak", "hz": 500, "db": -5, "q": 1}]}`.
+
+- `chain`: up to 12 effects, in order, between the equalizer and the stereo
+  controls. Name the settings that differ from the defaults; the effects are
+  listed at the end of this prompt. E.g. pads that stand in front, breathing with
+  the drums: `"chain": [{"type": "compressor", "makeup_db": 12},
+  {"type": "auto_duck", "part": "drums", "amount_db": -8}]`. `"off": true` keeps one
+  without using it. For `automation`, a setting is `parts.pad.chain.0.makeup_db`.
+  Reach for it when a cue needs it: to bring a part forward, use `compressor`
+  before a higher `gain`.
 
 Part-specific keys:
 
@@ -195,6 +225,23 @@ Part-specific keys:
   `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
   `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
   controls phrase-end fills.
+- `drums.grid`: a pattern of your own instead of a `style`. One line of 16
+  steps per bar for each drum; `.` rest, `o` soft, `x` normal, `X` loud, or a
+  digit 1-9; spaces are ignored. Up to 4 bars; shorter lines repeat. Write one
+  when the cue needs a particular groove, else pick a style.
+
+  ```json
+  "drums": {"grid": {
+    "kick":       "X... ..x. x... ....",
+    "snare":      ".... X... .... X..o",
+    "hat_closed": "7.5. 7.5. 7.5. 7.57"}}
+  ```
+
+  Drums: `kick kick_soft snare snare_soft clap rim hat_closed hat_pedal
+  hat_open shaker tambourine ride crash tom_low tom_mid tom_high cowbell
+  conga_low conga_high claves triangle_mute triangle_open`. A synthesized kit
+  may lack some of them. `fills` and `activation` still apply; `intensity`
+  does not.
 - `texture`: `type` `none`/`vinyl`/`tape`/`rain` + `gain`. Gain is
   *relative to the music's level*: 0.2 puts the noise ~14 dB under the
   music, whatever the genre's loudness. 0.15-0.25 is tasteful; 0.4+ is a
@@ -210,6 +257,7 @@ Part-specific keys:
 | `compress` | 0-1 | bus compression amount |
 | `saturation` | 0-1 | tape/analog harmonic warmth |
 | `wow_flutter` | 0-1 | tape pitch instability (lofi!) |
+| `eq` | bands | an equalizer on the whole mix, as in a part's `strip` |
 | `pump` | 0-1 | sidechain-style ducking of pads/chords on each beat |
 
 ### mix
@@ -220,6 +268,56 @@ NLE): keep it around -15 for every genre so cues arrive at a consistent,
 healthy level and cut together cleanly. Only deviate for a genre whose
 character is genuinely quieter/denser (e.g. -17 for a sparse ambient
 piece, -13 for a wall-of-sound one).
+
+### Automation: settings that move
+
+For a cue where something has to happen *over time*: a filter that opens
+towards the payoff, energy that follows the script, a pad that wanders from side
+to side. It goes in a cue's `overrides`, since it is about that cue's seconds.
+Leave it out unless the cue calls for it; sections and `activation` already make
+a song build.
+
+```json
+"overrides": {
+  "automation": [
+    {"knob": "parts.arp.synth.brightness", "name": "the arp opens up",
+     "points": [{"at": 0, "value": 70, "ease": "smooth"},
+                {"at": "1:15", "value": 118, "ease": "hold"},
+                {"at": "1:30", "value": 80}]},
+    {"knob": "parts.pad.strip.pan", "name": "wandering pad",
+     "code": "const f = (t) => 0.6 * noise(t / 8)"}
+  ]
+}
+```
+
+- `knob`: the path of any numeric setting in this guide, such as `energy`,
+  `tension`, `brightness`, `tempo.min`, `parts.bass.gain`,
+  `parts.melody.density`, `parts.pad.strip.high_cut_hz`,
+  `parts.pad.strip.eq.0.db` (the first band), `parts.arp.synth.<knob>`,
+  `fx.master.reverb`, `mix.target_rms_db`. Not `duration`. One automation per knob.
+- `points`: `at` is in seconds, or `"1:30"`, or `"50%"` of the cue. `value` is what
+  the setting could be itself. Before the first point and after the last, the
+  value holds.
+- `ease` is how it gets from that point to the *next*: `linear`, `smooth` (slow at
+  both ends), `ease_in` (slow start), `ease_out` (slow end), `sharp_in`, `sharp_out`
+  (the same, more so), `hold` (stays, then jumps).
+- `code` instead of `points`: JavaScript that defines `f(t)`, from seconds to the
+  setting's value. In scope: `min`, `max` (the knob's range), `rest` (the value set in
+  the doc), `duration`, `bpm`, `beat(t)` (beats so far), `mix(a, b, x)`,
+  `clamp(x, lo, hi)`, `noise(x, seed)` (smooth, -1..1) and `Math`. No `Math.random`,
+  no `Date`: a song comes out the same every time. Good for what repeats: ducking on
+  the beat, slow waves.
+- `name`, `color` (`"#rrggbb"`) and `"muted": true` are for the person in the studio. A
+  muted one leaves the setting where the doc has it.
+- What the composer decides, it decides for a note, bar or chord at a time: `density`,
+  `octave`, `swing` and the like take effect from the next one. `energy` is still
+  multiplied by the section's share, so use `"energy_curve": "flat"` when the curve
+  should be all there is. The key never moves; `tension` may change the mode from
+  chord to chord.
+- `tempo.min` and `tempo.max`: move both to say exactly how fast. The song still ends
+  on its length.
+
+`parts.<name>.look` (`name`, `color`, `height`) likewise only labels a track in the studio.
 
 ---
 
