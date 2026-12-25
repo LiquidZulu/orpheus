@@ -27,7 +27,10 @@ CUT_REACH_S = 2  # how far a cut may move to avoid sounding notes
 
 RELEASE_S = 8  # how long a note may ring after its end
 
+FRAME_BYTES = 8  # f32 stereo
+AUX_BLOCK = 128  # frames the aux engine renders at a time
 AUX_PREROLL_S = 4  # lets a section's envelopes settle; patches ask for more (rings)
+AUX_RINGS_S = 60  # the longest that a patch may say it rings (MAX_RING in the renderer)
 ACTIVE_DB = 30.0  # quieter windows than this under the loudest count as rests
 
 
@@ -147,11 +150,15 @@ class AuxStem(SectionedStem):
     backend = "aux"
 
     def __init__(self, scheduler: Scheduler, stem, bpm: float, duration: float,
-                 frames: int, patch: Path, gm: GmStem, knobs: dict):
+                 frames: int, patch: Path, gm: GmStem, knobs: dict,
+                 skip_silence: bool = True):
+        """`skip_silence`: start a section at its first note, if nothing can be
+        heard before that. Phases and noise then start elsewhere."""
         super().__init__(scheduler, stem, bpm, frames)
         self._gm = gm
+        self._skip_silence = skip_silence
         self._as_written = AuxStem(scheduler, stem, bpm, duration, frames, patch,
-                                   gm, {}) if knobs else self
+                                   gm, {}, skip_silence) if knobs else self
         self._job = backends.build_job(patch.stem, stem.notes, bpm, duration_s=duration,
                                        tail_s=4.0, is_drums=stem.is_drums,
                                        params={k: v for k, v in knobs.items()
@@ -159,7 +166,8 @@ class AuxStem(SectionedStem):
                                        curves={k: v.points() for k, v in knobs.items()
                                                if isinstance(v, Curve)})
         self.key = digest(paths.ENGINE_VERSION, "aux", self._job, patch.read_bytes(),
-                          backends.renderer().build, gm.key)
+                          backends.renderer().build, gm.key,
+                          *(["skips silence"] if skip_silence else []))
         self.expected_energy = gm.expected_energy
         self.usual_rms = gm.usual_rms
         self.plan()
@@ -197,8 +205,31 @@ class AuxStem(SectionedStem):
                 own = tmp.with_suffix(".json")
                 own.write_bytes(self._job)
                 own.replace(job)
-            backends.renderer().render(job, start, frames, AUX_PREROLL_S * SR, tmp)
+            begin = max(0, start - AUX_PREROLL_S * SR)
+            if self._skip_silence:
+                begin = max(begin, self._first_heard(start, start + frames))
+            first = min(max(start, begin), start + frames)
+            if first == start:
+                return backends.renderer().render(job, start, frames, start - begin, tmp)
+            with open(tmp, "wb") as out:
+                out.write(bytes((first - start) * FRAME_BYTES))
+                if first == start + frames:
+                    return
+                sound = tmp.with_suffix(".part")
+                try:
+                    backends.renderer().render(job, first, start + frames - first, 0, sound)
+                    out.write(sound.read_bytes())
+                finally:
+                    sound.unlink(missing_ok=True)
         return make
+
+    def _first_heard(self, start: int, end: int) -> int:
+        """Where the first note begins that may be heard between these frames;
+        `end` if there is none."""
+        first = min((on for on, off, *_ in self.notes
+                     if on < end and off > start - AUX_RINGS_S * SR), default=end)
+        # a little early, and where the renderer's own blocks begin
+        return end if first == end else max(0, first - 64) // AUX_BLOCK * AUX_BLOCK
 
     def folders(self) -> list[Path]:
         return [self.folder(), self._as_written.folder(), self._gm.folder()]

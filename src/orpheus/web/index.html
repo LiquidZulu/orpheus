@@ -43,6 +43,9 @@
         behind <input type="number" id="ratio-back" min="0" max="20" step="1"></label>
       <label>: ahead <input type="number" id="ratio-forward" min="0" max="20" step="1"></label>
     </fieldset>
+    <details id="toggles"><summary>toggles</summary>
+      <p>How the engine works. You shouldn't need these; they are saved with the song.</p>
+    </details>
     <div id="warnings"></div>
     <h3>history <span class="hint">(click to go back)</span></h3>
     <ol id="history"></ol>
@@ -70,6 +73,7 @@
 </footer>
 
 <div id="bubble" role="status" hidden></div>
+<div id="explain" role="tooltip" hidden></div>
 <div id="menu" role="menu" hidden></div>
 
 <script src="/player.js"></script>

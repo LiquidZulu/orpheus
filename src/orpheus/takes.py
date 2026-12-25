@@ -82,7 +82,8 @@ class Take:
             self._stems.append(
                 AuxStem(scheduler, stem, comp.bpm, cue["duration"],
                         self.frames + MARGIN_FRAMES, patch, gm,
-                        backends.patch_settings(patch, knobs))
+                        backends.patch_settings(patch, knobs),
+                        spec["toggles"]["skip_aux_silence"])
                 if patch else gm)
         by_name = {s.stem.name: s for s in self._stems}
         self.tracks = {

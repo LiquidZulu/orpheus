@@ -109,10 +109,8 @@ async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
     automation.errors = {};
   }
   store.overrides = saved ? {} : edits.open(songOf(video, cue), data.draft);
-  for (const { items } of catalog.controls) {
-    for (const { path } of items.flatMap(settingsIn)) {
-      store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
-    }
+  for (const { path } of [...catalog.controls.flatMap((g) => g.items), ...catalog.toggles].flatMap(settingsIn)) {
+    store.base[path] = MACROS.has(path) ? data.cue[path] : getPath(data.spec, path);
   }
   const c = data.cue;
   $("#track-info").textContent =
@@ -271,6 +269,7 @@ function describeChange([path, value]) {
   if (path === "automation") return value.length ? value.map((l) =>
     `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
   if (path.endsWith(".look")) return "";
+  if (path.startsWith("toggles.")) return `${rest.replaceAll("_", " ")} ${value ? "on" : "off"}`;
   if (rest === "grid") return value ? "drums drawn" : "drum style";
   if (rest === "chain") return value.length ? `${part}: ${value.map((e) => effectOf(e).label.toLowerCase() + (e.off ? " off" : "")).join(" → ")}` : `${part} without effects`;
   if (rest === "eq") return `${part || "master"} eq`;
@@ -556,6 +555,7 @@ async function boot() {
 
   automation.learn(catalog.controls.flatMap((g) => g.items));
   $("#controls").append(...catalog.controls.map((g) => controlGroup(g.group, g.items)));
+  $("#toggles").append(...catalog.toggles.map((item) => explained(buildControl(item), item)));
   setUpPlayer();
   if (!videos.length) {
     setStatus("no video docs found — create one with: orpheus new video my-video", "err");

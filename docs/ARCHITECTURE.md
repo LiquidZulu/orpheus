@@ -60,6 +60,20 @@ The studio's player (`web/player.js`) schedules blocks on the audio clock and
 applies the same gain and limiter as `export` in `native/src/block.rs`; keep
 the two in step.
 
+Aux sections also skip the silence before their first note (`AuxStem._first_heard`), which
+depends only on the notes. It does move where oscillators start, so there is a toggle for it.
+
+## Toggles
+
+Switches for how the engine works, which hardly any song should need: `schema.TOGGLES`
+has their defaults, a cue's `toggles` those that were set (`{"skip_aux_silence": false}`), and
+the studio a folded list of them in the side panel. They go through drafts, undo
+and *Save to doc* like other settings, and agents can `change` them as `toggles.<name>`. A
+song without them gets the defaults when it is loaded; its doc is only written to on
+save. Authors are told to leave them alone (docs/AUTHORING.md), and genres cannot set them.
+
+One that changes the sound must be in the cache key of what it changes.
+
 ## Automation
 
 `automation.py` turns each automated knob into a `Curve`: its value every 10 ms, from
@@ -193,6 +207,8 @@ address in `Host`, gets a 403. Keep that, since agents' tools write files.
   name in `takes.TEXTURE_KINDS`.
 - New button in the page: if it does more than set something, a tool in `tools.py` too.
 - New dial: one entry in `desk.py` (path must exist in schema).
+- New toggle: a default in `schema.TOGGLES`, its text in `desk.TOGGLES`, and whatever
+  reads `spec["toggles"]`.
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).
 - New easing: `EASES` in `automation.py` and in `web/automation.js`.
 - New effect: an entry in `effects.py`, a function in `native/src/effects/`, and a picture in

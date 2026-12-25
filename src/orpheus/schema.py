@@ -91,6 +91,11 @@ CUE_DEFAULTS: dict[str, Any] = {
 # what a cue has at its top level, and overrides too
 MACROS = ("energy", "tension", "brightness", "duration", "seed", "genre")
 
+# Switches for how the engine works, in a cue's `toggles`. They are for the odd song
+# that needs one: docs/AUTHORING.md tells authors to leave them alone. What each
+# is for is in desk.TOGGLES.
+TOGGLES: dict[str, bool] = {"skip_aux_silence": True}
+
 PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]  # the parts with notes
 
 # modes ordered bright -> dark, used by the tension macro
@@ -279,6 +284,23 @@ def _sanitize_sound(pname: str, part: dict, warnings: list[str]) -> None:
             part["grid"] = None
 
 
+def _toggles(cue: Any, live: Any, warnings: list[str]) -> dict[str, bool]:
+    """All of them: as they are by default, in the cue, or changed since."""
+    out = dict(TOGGLES)
+    for given in (cue, live):
+        if given is not None and not isinstance(given, dict):
+            warnings.append(f"toggles: expected an object, got {given!r}")
+            continue
+        for name, on in (given or {}).items():
+            if name not in TOGGLES:
+                warnings.append(f"toggles: there is no '{name}'")
+            elif not isinstance(on, bool):
+                warnings.append(f"toggles.{name}: expected true or false, got {on!r}")
+            else:
+                out[name] = on
+    return out
+
+
 def load_json(path: Path) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -415,6 +437,7 @@ def resolve_cue(video: dict, cue_id: str,
     for macro in MACROS:
         if macro in live:
             cue[macro] = live.pop(macro)
+    toggles = _toggles(cue.get("toggles"), live.pop("toggles", None), warnings)
 
     if not cue.get("genre"):
         raise ValueError(f"cue '{cue_id}' has no 'genre'")
@@ -427,6 +450,7 @@ def resolve_cue(video: dict, cue_id: str,
     spec = resolve_choices(spec, (video_seed, cue_id, cue.get("seed", "")))
     spec = _sanitize(spec, warnings)
     spec = apply_vibes(spec, cue)
+    spec["toggles"] = toggles
 
     cue["duration"] = min(1200.0, max(5.0, float(cue.get("duration", 60))))
     spec["automation"] = automation.clean(spec.get("automation"), cue["duration"], warnings)

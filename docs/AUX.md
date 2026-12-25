@@ -181,6 +181,10 @@ of time instead). A patch that keeps sounding for more than about 4 s after a
 note, such as an echo with much feedback, must say so with `rings(seconds)`,
 or its tail is cut short.
 
+After a rest, rendering starts at the next note, not in the silence before it. So a
+patch must only sound because of its notes: a drone or hiss that goes on by itself would
+come and go. (A song's `skip_aux_silence` toggle turns this off.)
+
 ## What orpheus still does for aux stems
 
 Per-stem reverb (`reverb` on the part), stem gain, the sidechain

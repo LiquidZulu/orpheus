@@ -304,8 +304,9 @@ const refreshers = new WeakMap(); // a control's element -> { paths, show }
 
 function buildControl(item) {
   if (item.type in shapes) return buildShape(item);
+  if (item.type === "switch") return switchControl(item);
   const { nodes, input, show, className } = ({
-    slider: item.look ? lookControl : knobControl, toggle: toggleControl, seed: seedControl, sound: soundControl,
+    slider: item.look ? lookControl : knobControl, seed: seedControl, sound: soundControl,
   }[item.type] || menuControl)(item, (v) => store.set(item.path, v));
   const paths = [item.path, item.instrument].filter(Boolean);
   const wrap = el("div", { className: `ctl ${className}` });
@@ -361,10 +362,48 @@ function knobControl(item) {
   };
 }
 
-function toggleControl(item, commit) {
-  const input = el("input", { type: "checkbox" });
-  input.addEventListener("change", () => commit(input.checked));
-  return { className: "", nodes: [input], input, show: (v) => { input.checked = !!v; } };
+/* On or off: a button, all of it. */
+function switchControl({ path, label }) {
+  const button = el("button", { id: `ctl-${path}`, role: "switch" },
+    el("span", { textContent: label }), el("span", { className: "slot" }));
+  button.addEventListener("click", () => store.set(path, !store.get(path)));
+  return register(el("div", { className: "switch" }, button), path, [path],
+    (on) => button.setAttribute("aria-checked", String(!!on)));
+}
+
+/* What a switch does and what speaks for either side, at its right while the pointer is
+ * over it or the keyboard is on it. */
+function explained(node, { about, on, off }) {
+  const box = $("#explain");
+  const side = (name, text) => el("p", {}, el("b", { textContent: name }), ` ${text}`);
+  const show = () => {
+    box.of = node;
+    box.replaceChildren(el("p", { textContent: about }), side("On:", on), side("Off:", off));
+    box.hidden = false;
+    place();
+  };
+  const place = () => {
+    if (box.of !== node) return;
+    const { left, right, top, bottom } = node.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: h } = box;
+    const beside = right + 8 + w <= innerWidth - 4; // on a narrow screen: under or over it
+    box.style.left = `${beside ? right + 8 : clamp(left, 4, Math.max(4, innerWidth - w - 4))}px`;
+    box.style.top = `${beside ? clamp(top, 4, Math.max(4, innerHeight - h - 4)) 
+      : bottom + 8 + h <= innerHeight - 4 ? bottom + 8 : Math.max(4, top - h - 8)}px`;
+  };
+  const hide = () => {
+    if (box.of !== node) return;
+    box.of = null;
+    box.hidden = true;
+  };
+  node.addEventListener("pointerenter", show);
+  node.addEventListener("pointerleave", hide);
+  node.addEventListener("focusin", (e) => { if (e.target.matches(":focus-visible")) show(); });
+  node.addEventListener("focusout", hide);
+  window.addEventListener("scroll", place, true);
+  new ResizeObserver(place).observe(document.body); // what is above it may grow, too
+  node.querySelector("button").setAttribute("aria-describedby", box.id);
+  return node;
 }
 
 function seedControl(item, commit) {
