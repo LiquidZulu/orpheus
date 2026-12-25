@@ -93,7 +93,7 @@ it, `beat(t)` among them.
 and height are at the top.
 
 **Ctrl+Z** undoes and **Ctrl+Shift+Z** (or Ctrl+Y) redoes, up to 100 steps per song. The
-browser remembers them along with your unsaved changes, so a refresh loses nothing, and
+browser remembers them, and the server your unsaved changes, so a refresh loses nothing, and
 the address (`/video/cue#track`) brings you back to where you were.
 
 The history goes back to
@@ -118,6 +118,12 @@ peak above 0 dB, and in these it doesn't clip. From the command line:
 in (2 s). Smaller ones play sooner after a change, but the whole song takes a
 little longer; the sound is the same. *Behind : ahead* is how much is rendered
 before the playhead for what comes after it.
+
+### An LLM agent beside you
+
+An agent such as Claude Code can do whatever you can do in the studio, on the song you have
+open: "put a slow drift on the detune of the pad". You see it happen, and Ctrl+Z undoes it.
+Start `orpheus serve`, then `claude` in this folder. Others: [docs/AGENTS.md](docs/AGENTS.md).
 
 ### Writing docs with an LLM — start here
 

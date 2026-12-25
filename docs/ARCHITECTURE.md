@@ -169,8 +169,18 @@ one. `cache.py` deletes what was used longest ago past `ORPHEUS_CACHE_GB`
 lists the API. Rendering a take returns at once, and progress arrives as
 server-sent events. `desk.py` describes the dials and tracks, and the page
 (`web/controls.js`, `web/desk.js`) renders them generically.
-`web/edits.js` keeps unsaved changes and undo steps per song in localStorage; every
+`web/edits.js` keeps undo steps per song in localStorage; every
 finished change passes through `store.onchange`, which is where a step is made.
+
+Unsaved changes are on the server (`drafts.py`, in `build/drafts/`), for several work on
+them: pages, and agents through `mcp.py` and `tools.py`. A draft is the page's
+`store.overrides`, values by path. Everyone sends only the settings they changed, never
+the whole, and hears of the rest over `/api/session`; `web/remote.js` puts the two together, and
+what comes from outside is an undo step. `desk.settings()` lists what there is to
+set: a new control there is within an agent's reach without further work.
+
+The server answers only to its own page: another site's `Origin`, or another name for this
+address in `Host`, gets a 403. Keep that, since agents' tools write files.
 `POST /api/save` deep-merges live overrides into the cue's `overrides`
 (vibe macros to cue top-level) and rewrites the video JSON.
 
@@ -179,6 +189,7 @@ finished change passes through `store.onchange`, which is where a step is made.
 - New drum style: one template dict in `composer/drums.py`.
 - New texture: one function in `textures.py` + registry entry, and its
   name in `takes.TEXTURE_KINDS`.
+- New button in the page: if it does more than set something, a tool in `tools.py` too.
 - New dial: one entry in `desk.py` (path must exist in schema).
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).
 - New easing: `EASES` in `automation.py` and in `web/automation.js`.

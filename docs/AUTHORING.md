@@ -187,7 +187,7 @@ defaults are the sound as its maker meant it.
   `"synth": {"harshness": 0.4, "brightness": 110}`. Without one, for the GM
   instrument: `brightness` -1..1, `resonance` 0..1, `attack` 0..6, `decay`
   -4..4, `release` -4..4 (each step doubles or halves the time), `vibrato`
-  0..1, `detune` -1..1. All 0 by default.
+  0..1, `detune` -1..1 (1 is a semitone up). All 0 by default.
   Knobs belong to one sound: don't combine them with a list of `aux_patch`
   options, unless every option has them with a similar range.
 - `strip`: `drive` 0-1 (harshness for any sound), `low_cut_hz` 0-2000,
