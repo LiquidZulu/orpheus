@@ -107,10 +107,22 @@ def _write_doc(video_name: str, cue_id: str, nested: dict) -> Path:
         had = cue.get("toggles")
         cue["toggles"] = {**(had if isinstance(had, dict) else {}), **toggles}
     cue["overrides"] = schema.merge_overrides(cue.get("overrides") or {}, nested)
+    _forget_removed(cue)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(video, f, indent=2)
         f.write("\n")
     return path
+
+
+def _forget_removed(cue: dict) -> None:
+    """Parts that were removed need only be said to be, if the genre has them."""
+    parts = cue["overrides"].get("parts")
+    genre = schema.load_genre(cue["genre"]).get("parts") or {}
+    for name in [n for n, p in (parts or {}).items() if isinstance(p, dict) and p.get("role") == ""]:
+        if name in genre:
+            parts[name] = {"role": ""}
+        else:
+            del parts[name]
 
 
 def nest(overrides: Overrides, doc: dict) -> dict:
@@ -120,7 +132,7 @@ def nest(overrides: Overrides, doc: dict) -> dict:
     for path, value in overrides.items():
         if path.endswith(".look"):
             # looks are merged into the doc's, so what is to go must be said
-            had = doc["parts"][path.split(".")[1]].get("look") or {}
+            had = doc["parts"].get(path.split(".")[1], {}).get("look") or {}
             value = {**dict.fromkeys(had, ""), **(value or {})}
         node = out
         *parents, last = path.split(".")
@@ -154,6 +166,9 @@ class Edit:
     def setting(self, path: str) -> dict:
         if path in self.settings:
             return self.settings[path]
+        new = re.fullmatch(r"parts\.(\w+)\.role", path)
+        if new and schema.can_be_added(new[1]):
+            return desk.role_setting(new[1])
         near = difflib.get_close_matches(path, self.settings, 5, 0.6)
         # or the right name in the wrong place
         near += [p for p in self.settings if p.split(".")[-1] == path.split(".")[-1]
@@ -169,7 +184,7 @@ class Edit:
         """What it is without the draft."""
         setting = self.setting(path)
         sound = re.sub(r"\.synth\.\w+$", ".aux_patch", path)
-        if sound != path and (self.doc_spec["parts"][path.split(".")[1]].get("aux_patch") or "") != (
+        if sound != path and (self.doc_spec["parts"].get(path.split(".")[1], {}).get("aux_patch") or "") != (
                 self.value(sound) or ""):
             return setting.get("default")  # the doc's is for another synth
         return desk.value(self.doc_spec, self.doc_cue, self._doc_settings.get(path, setting))
@@ -186,14 +201,18 @@ class Edit:
         """Change settings, by path; what each was and is."""
         done = {}
         # a sound brings its own knobs, and a list its entries
-        stages = [[], [], []]
+        stages = [[], [], [], []]
         for path in values:
-            stages[0 if path.endswith((".aux_patch", ".instrument")) or path == "energy_curve" else
-                   1 if path.endswith((".chain", ".eq")) or path == "sections" else 2].append(path)
+            stages[0 if path.endswith(".role") else 1 if path.endswith((".aux_patch", ".instrument")) or path == "energy_curve" else
+                   2 if path.endswith((".chain", ".eq")) or path == "sections" else 3].append(path)
         for stage in stages:
             for path in stage:
                 was = self.value(path)
-                value = _checked(self.settings[path], values[path], self.cue["duration"])
+                value = _checked(self.setting(path), values[path], self.cue["duration"])
+                if path.endswith(".role"):
+                    self._change_role(path.split(".")[1], value, values)
+                    done[path] = (was, value)
+                    continue
                 if path.endswith(".aux_patch"):
                     self._drop_knobs(path, value)
                 if path.endswith((".chain", ".eq")):
@@ -290,6 +309,27 @@ class Edit:
         else:
             self.overrides[path] = value
 
+    def _change_role(self, name: str, role: str, values: Overrides) -> None:
+        """Add a part, have it play like another, or remove it."""
+        path = f"parts.{name}."
+        if role:
+            self._put(f"{path}role", role)
+            self._look_again()
+            if not any(p == f"{path}enabled" or p.startswith("sections") for p in values) and not self.value(f"{path}enabled"):
+                self.notes.append(f"{name} is silent, but where a section's `parts` have it enabled, "
+                                  f"or everywhere with {path}enabled")
+            return
+        for p in [p for p in self.overrides if p.startswith(path)]:
+            del self.overrides[p]
+        if any(name in s.get("parts", {}) for s in self.spec["sections"]):
+            self._put("sections", [{k: {n: p for n, p in v.items() if n != name} if k == "parts" else v
+                                    for k, v in s.items()} for s in self.spec["sections"]])
+        if any(lane["knob"].startswith(path) for lane in self.lanes):
+            self._put("automation", [lane for lane in self.lanes if not lane["knob"].startswith(path)])
+        if name in self.doc_spec["parts"]:
+            self.overrides[f"{path}role"] = ""
+        self._look_again()
+
     def _drop_knobs(self, path: str, patch: object) -> None:
         """Another synth has other knobs."""
         if patch == (self.value(path) or ""):
@@ -353,13 +393,13 @@ def _checked(setting: dict, value: object, duration: float = 0) -> object:
     if kind == "seed":
         return str(value)
     if kind == "sections":
-        value = schema._sections(value, warnings)
+        value = schema._sections(value, warnings, setting["roles"])
     elif kind == "section_parts":
-        value = schema.section_parts(value, path, warnings) or None
+        value = schema.section_parts(value, path, warnings, setting["roles"]) or None
     elif kind == "eq":
         value = schema._eq(value, path, warnings)
     elif kind == "chain":
-        value = effects.clean(value, path, path.split(".")[1], schema.PLAYED, warnings)
+        value = effects.clean(value, path, path.split(".")[1], setting["parts"], warnings)
     elif kind == "look":
         value = automation.look(value, path, warnings)
     elif kind == "automation":

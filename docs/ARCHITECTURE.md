@@ -60,6 +60,11 @@ makes another stem, `melody-flute`, which has only the notes of the sections tha
 goes through the same strip and effects on a track of its own. `Stem.part` says whose it is.
 An effect that listens to a part hears only its usual sound.
 
+Parts beyond the usual six (`schema.added`) are complete parts of the spec with a `role`, which
+is what decides how they are written, drawn and pumped; their name is for their settings and
+random streams. So ask for `schema.played(spec)` and `schema.role(spec, name)`, not for a
+list of names. They are off by default, and a section turns one on with its `parts`.
+
 In the page, `web/form.js` has the edges, names and panel. A section's settings are at
 `sections.<i>.<name>`, which `store` folds into the list. Dragging an edge also moves the
 points of drawn automation with the music; code can follow it by what `now` tells

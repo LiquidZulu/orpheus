@@ -25,6 +25,7 @@ from .clock import BEATS_PER_BAR, Clock, plan_clock
 class Stem:
     name: str  # the part's; or with another sound, in the sections that have one, that too
     part: str
+    role: str  # which of schema.PLAYED it plays like
     sound: tuple[str, str]  # (aux patch or "", instrument)
     program: int
     channel: int
@@ -49,7 +50,12 @@ class Section:
     def material(self) -> str:
         """What it has in common with others: "A", or its name. Unlike the letters, that
         stays when another section comes before it."""
-        return "A" if self.letter == "A" else self.name
+        return "A" if self.letter == "A" else self.kind
+
+    @property
+    def kind(self) -> str:
+        """Sections of one kind are the same music again: of one type, or one name."""
+        return f"custom:{self.name}" if self.entry["type"] == "custom" else self.name
 
     def own(self, mood: str) -> float | None:
         return self.entry.get(mood)
@@ -108,8 +114,8 @@ def plan_sections(entries: list[dict], clock: Clock) -> list[Section]:
     bar, ids = 0, schema.section_ids(entries)
     for index, bars in clock.sections:
         entry = entries[index]
-        name = entry["type"]
-        out.append(Section(bar, bars, entry.get("level", schema.SECTION_TYPES[name]), name,
+        out.append(Section(bar, bars, entry.get("level", schema.SECTION_TYPES[entry["type"]]),
+                           entry.get("name", entry["type"]),
                            ids[index], index, entry))
         bar += bars
     return out
@@ -146,22 +152,23 @@ def plan_form(spec: dict, sections: list[Section], base_labels: tuple, contrast_
     others = [p for p in pool if p != main]
     rf.shuffle(others)
     progs: dict[str, list[str]] = {"A": main}
-    by_name: dict[str, str] = {}
-    letters = iter("BCDEFGHIJ")
-    contrasting = [name for name in schema.SECTION_TYPES if name not in ("intro", "outro")]
+    by_kind: dict[str, str] = {}
+    letters = iter("BCDEFGHIJKLMNOPQRSTUVWXYZ")
+    contrasting = [t for t in schema.SECTION_TYPES if t not in ("intro", "outro", "custom")]
     for i, s in enumerate(sections):
-        roll = rng.stream(*base_labels, "form", s.name).random()
-        if i == 0 or s.name in ("intro", "outro"):
+        roll = rng.stream(*base_labels, "form", s.kind).random()
+        if i == 0 or s.kind in ("intro", "outro"):
             s.letter = "A"
-        elif s.name in by_name:
-            s.letter = by_name[s.name]
+        elif s.kind in by_kind:
+            s.letter = by_kind[s.kind]
         elif roll < contrast_at(s.start_bar):
             s.letter = next(letters, "B")
-            nth = contrasting.index(s.name)
+            nth = (contrasting.index(s.kind) if s.kind in contrasting else rng.stream(
+                *base_labels, "form", s.kind, "progression").randrange(max(1, len(others))))
             progs[s.letter] = others[nth] if nth < len(others) else _rotate(main, 1 + nth)
         else:
             s.letter = "A"
-        by_name.setdefault(s.name, s.letter)
+        by_kind.setdefault(s.kind, s.letter)
     return main, progs
 
 
@@ -273,12 +280,20 @@ def outline(spec: dict, clock: Clock, duration: float) -> dict:
         moods = {m: song[m] if s.own(m) is None else s.own(m) for m in schema.MOODS}
         if s.own("energy") is None:
             moods["energy"] = min(1.0, song["energy"] * s.mult)
-        out.append({"name": s.name, "index": i, "nth": sum(o.name == s.name for o in sections[:i + 1]), "count": count[s.name],
+        out.append({"name": s.name, "type": s.entry["type"], "index": i,
+                    "nth": sum(o.name == s.name for o in sections[:i + 1]), "count": count[s.name],
                     "start": clock.seconds(s.start_bar * BEATS_PER_BAR), "end": end,
                     "firstBar": s.start_bar, "bars": s.bars, **moods})
     beats = [clock.beat(i * BEATS_EVERY_S) for i in range(int((duration + automation.TAIL_S)
              / BEATS_EVERY_S) + 2)] if clock.moves else None
     return {"bpm": clock.bpm, "beats": beats, "beatsEvery": BEATS_EVERY_S, "sections": out}
+
+
+# role -> what writes its notes, and its MIDI channel
+_GENERATORS = {
+    "pad": (parts_mod.gen_pad, 1), "chords": (parts_mod.gen_chords, 2),
+    "bass": (parts_mod.gen_bass, 3), "arp": (parts_mod.gen_arp, 4),
+    "melody": (melody_mod.gen_melody, 5), "drums": (drums_mod.gen_drums, 9)}
 
 
 def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: Clock
@@ -358,7 +373,7 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
             patch, instrument = sound
             stems.append(Stem(
                 name=pname if sound == usual else f"{pname}-{patch or instrument or 'kit'}",
-                part=pname, sound=sound, program=0 if is_drums else gm.program(instrument),
+                part=pname, role=schema.role(spec, pname), sound=sound, program=0 if is_drums else gm.program(instrument),
                 channel=channel, notes=own, gain=float(part.get("gain", 0.8)),
                 reverb=float(part.get("reverb", 0.0)), is_drums=is_drums,
             ))
@@ -368,18 +383,10 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         return bool(p[pname].get("enabled")) or any(s.part(pname, "enabled") for s in sections)
 
     p = spec["parts"]
-    if plays("pad"):
-        add_stem("pad", parts_mod.gen_pad(ctx), 1)
-    if plays("chords"):
-        add_stem("chords", parts_mod.gen_chords(ctx), 2)
-    if plays("bass"):
-        add_stem("bass", parts_mod.gen_bass(ctx), 3)
-    if plays("arp"):
-        add_stem("arp", parts_mod.gen_arp(ctx), 4)
-    if plays("melody"):
-        add_stem("melody", melody_mod.gen_melody(ctx), 5)
-    if plays("drums"):
-        add_stem("drums", drums_mod.gen_drums(ctx), 9, is_drums=True)
+    for name, like in schema.roles(spec).items():
+        if plays(name):
+            generate, channel = _GENERATORS[like]
+            add_stem(name, generate(ctx, name), channel, is_drums=like == "drums")
 
     if clock.moves:
         for stem in stems:

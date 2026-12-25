@@ -140,9 +140,11 @@ closely can have its own instead, in its `overrides`:
 ]
 ```
 
-- `type`: `intro`, `build`, `rise`, `peak`, `break`, `body`, `ease`, `calm` or `outro`. It
+- `type`: `intro`, `build`, `rise`, `peak`, `break`, `body`, `ease`, `calm`, `outro` or
+  `custom`. It
   says how much of the cue's energy the section plays with (`peak` all, `break` half), and
-  sections of the same type share their chords and motif, like a chorus.
+  sections of the same type share their chords and motif, like a chorus. A `custom` one plays
+  with all of it, and may have a `name`, which then counts instead of the type.
 - `share`: how much of the cue it lasts, against the others. They always fill `duration`.
   Edges go to the nearest whole 4 bars (8 to 15 s, depending on tempo), so don't plan
   sections shorter than that.
@@ -152,6 +154,16 @@ closely can have its own instead, in its `overrides`:
   `enabled` (true: plays whatever the energy; false: silent), `instrument` or `aux_patch`,
   `gain`, `octave`, `pattern` (chords, bass, arp) and `style` (drums). What isn't there is as
   in the song. A part that is off in the song can play in one section this way.
+- Instruments beyond the six parts: add a part to the cue's `parts`, under any name (a-z, 0-9,
+  `_`), with a `role` that says what it plays, one of `pad`, `chords`, `bass`, `arp`, `melody`,
+  `drums`, and settings like that part has. It is off unless a section turns it on (or it has
+  `"enabled": true`), and writes its own notes to the song's chords:
+
+  ```json
+  "parts": {"flute": {"role": "melody", "instrument": "flute"}},
+  "sections": [{"type": "intro", "share": 1},
+               {"type": "peak", "share": 3, "parts": {"flute": {"enabled": true}}}]
+  ```
 - `id`: the studio writes these. A section's music goes by it, so leave them as they are.
 
 Sections win over `energy_curve`. Leave them out unless the script asks for them.
@@ -354,7 +366,7 @@ a song build.
   |---|---|
   | `beat`, `bar` | so far, with fractions: `beat % 1` is 0 on every beat, `Math.floor(bar)` counts bars from 0 |
   | `progress` | 0..1 through the cue |
-  | `section.name` | `"intro"`, `"build"`, `"peak"` ... (its `type`) |
+  | `section.name`, `.type` | `"intro"`, `"build"`, `"peak"` ...; only a custom section's name differs from its type |
   | `section.nth`, `.count` | which of that name, from 1, and how many there are |
   | `section.progress`, `.t`, `.beat`, `.bar` | 0..1 through it; seconds, beats and bars since it began |
   | `section.length`, `.bars`, `.start`, `.end`, `.index` | in seconds, but `bars`; `index` from 0 |

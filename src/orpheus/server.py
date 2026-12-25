@@ -147,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
             "controls": desk.SONG,
             "toggles": desk.TOGGLES,
             "section_types": schema.SECTION_TYPES,
+            "roles": {role: schema.blank_part(role) for role in schema.PLAYED},
+            "patches": desk.patches(),
             "effects": desk.effect_table(),
             "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
             "instruments": gm.FAMILIES,

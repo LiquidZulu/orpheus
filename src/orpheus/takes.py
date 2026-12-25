@@ -229,7 +229,7 @@ class Take:
             gain = gain.map(lambda g: g * level) if isinstance(gain, Curve) else gain * level
             texture = (self._texture.target, automation.argument(gain, lo, hi))
         return dict(
-            channels=[(automation.argument(self._gains[t.name], lo, hi), t.part in PUMP_TARGETS,
+            channels=[(automation.argument(self._gains[t.name], lo, hi), t.role in PUMP_TARGETS,
                        [t.audio(k) for k in t.overlapping(lo, hi)])
                       for t in self._audible],
             texture=texture, eq=[automation.arguments(b, lo, hi) for b in self._eq],

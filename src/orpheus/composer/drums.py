@@ -101,36 +101,36 @@ def style_grid(style: str, intensity: float) -> dict[str, str]:
     return grid_mod.write(rows)
 
 
-def scaled_intensity(spec: dict) -> float:
+def scaled_intensity(spec: dict, name: str = "drums") -> float:
     """The intensity dial after the cue's energy has had its say."""
-    return min(1.0, float(spec["parts"]["drums"].get("intensity", 0.7))
+    return min(1.0, float(spec["parts"][name].get("intensity", 0.7))
                * schema.drum_scale(spec["_derived"]["energy"]))
 
 
-def gen_drums(ctx: Ctx) -> list[Note]:
-    part = ctx.spec["parts"]["drums"]
+def gen_drums(ctx: Ctx, name: str = "drums") -> list[Note]:
+    part = ctx.spec["parts"][name]
     grid = _drawn_bars(part.get("grid"))
     base_vel = float(part.get("velocity", 100)) if "velocity" in part else 100.0
     notes: list[Note] = []
 
     last_bar = ctx.bars - 1
     for bar in range(ctx.bars):
-        if not _active(ctx, "drums", bar):
+        if not _active(ctx, name, bar):
             continue
-        r = ctx.stream(bar, "drums")
+        r = ctx.stream(bar, name)
         section, local = ctx.section_at(bar), ctx.local(bar)
-        style = ctx.choice("drums", "style", bar, "lofi_hiphop")
+        style = ctx.choice(name, "style", bar, "lofi_hiphop")
         # a section with a style of its own does not want the song's drawing
-        drawn = [] if section.part("drums", "style") else grid
+        drawn = [] if section.part(name, "style") else grid
         if style == "none" and not drawn:
             continue
         template = _STYLES.get(style, _STYLES["lofi_hiphop"])
         energy = ctx.mood_at("energy", bar)
-        intensity = min(1.0, ctx.part("drums", "intensity", bar, 0.7) * schema.drum_scale(energy))
+        intensity = min(1.0, ctx.part(name, "intensity", bar, 0.7) * schema.drum_scale(energy))
         eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(energy, 1e-6))))
         b0 = bar * BEATS_PER_BAR
 
-        is_fill_bar = (local % 8 == 7 or local == section.bars - 1 or bar == last_bar - 1) and r.random() < ctx.part("drums", "fills", bar, 0.4)
+        is_fill_bar = (local % 8 == 7 or local == section.bars - 1 or bar == last_bar - 1) and r.random() < ctx.part(name, "fills", bar, 0.4)
         phrase_start = local % 8 == 0 and bar != 0
 
         if bar == last_bar:

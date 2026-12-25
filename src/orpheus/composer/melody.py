@@ -78,23 +78,23 @@ class How:
     chromatic: float
 
 
-def _how(ctx: Ctx, bar: int) -> How:
+def _how(ctx: Ctx, bar: int, name: str) -> How:
     """The settings as they are by a bar."""
     energy, tension = ctx.mood_at("energy", bar), ctx.mood_at("tension", bar)
-    density = min(1.0, ctx.part("melody", "density", bar, 0.5) * schema.density_scale(energy))
+    density = min(1.0, ctx.part(name, "density", bar, 0.5) * schema.density_scale(energy))
     chromatic = schema.chromatic(tension)
     # in steps while they move, or no motif would ever come back
-    if bar and density != _how(ctx, 0).density:
+    if bar and density != _how(ctx, 0, name).density:
         density = round(density * 20) / 20
-    octave, span = (ctx.whole("melody", k, bar, d) for k, d in (("octave", 5), ("range", 14)))
+    octave, span = (ctx.whole(name, k, bar, d) for k, d in (("octave", 5), ("range", 14)))
     center = 12 * (octave + 1) + ctx.root_pc
-    return How(density, max(1, min(4, ctx.whole("melody", "motif_bars", bar, 2))),
+    return How(density, max(1, min(4, ctx.whole(name, "motif_bars", bar, 2))),
                center - span // 2, center + (span + 1) // 2, ctx.mode_at(bar), chromatic)
 
 
-def gen_melody(ctx: Ctx) -> list[Note]:
-    r = rng.stream(*ctx.base_labels, "melody")
-    home = _how(ctx, 0)
+def gen_melody(ctx: Ctx, name: str = "melody") -> list[Note]:
+    r = rng.stream(*ctx.base_labels, name)
+    home = _how(ctx, 0, name)
     if not theory.scale_pitches(ctx.root_pc, home.mode, home.lo, home.hi):
         return []
 
@@ -112,7 +112,7 @@ def gen_melody(ctx: Ctx) -> list[Note]:
         start = first_bars.setdefault(letter, bar)
         if (letter, how) not in motifs:
             own = () if letter == "A" else ("motif", letter)
-            rl = rng.stream(*ctx.base_labels, "melody", *own)
+            rl = rng.stream(*ctx.base_labels, name, *own)
             rh = _rhythm(rl, min(1.0, how.density * (1.15 if own else 1)), how.bars)
             motifs[letter, how] = (rh, _motif_pitches(rl, ctx, rh, start, how))
         return motifs[letter, how]
@@ -120,17 +120,17 @@ def gen_melody(ctx: Ctx) -> list[Note]:
     notes: list[Note] = []
     bar = 0
     while bar < ctx.bars - 1:  # leave the final bar for the resolution note
-        how = _how(ctx, bar)
+        how = _how(ctx, bar, name)
         section = ctx.section_at(bar)
         slot_bars = min(how.bars, ctx.bars - 1 - bar, section.start_bar + section.bars - bar)
-        r = ctx.stream(bar, "melody")
+        r = ctx.stream(bar, name)
         # a section begins with its tune, whatever came before
-        rests = r.random() < ctx.part("melody", "rest", bar, 0.3)
-        if not _active(ctx, "melody", bar) or (rests and ctx.local(bar) > 0):
+        rests = r.random() < ctx.part(name, "rest", bar, 0.3)
+        if not _active(ctx, name, bar) or (rests and ctx.local(bar) > 0):
             bar += slot_bars
             continue
 
-        variation = ctx.part("melody", "variation", bar, 0.4)
+        variation = ctx.part(name, "variation", bar, 0.4)
         this_rhythm, base_pitches = motif_for(bar, how)
         this_pitches = list(base_pitches)
         roll = r.random()
@@ -150,7 +150,7 @@ def gen_melody(ctx: Ctx) -> list[Note]:
             shift = _nearest(pool, this_pitches[0]) - this_pitches[0]
             this_pitches = [_nearest(scale, p + shift) for p in this_pitches]
 
-        v = _vel(ctx, "melody", bar)
+        v = _vel(ctx, name, bar)
         limit = slot_bars * BEATS_PER_BAR
         for (onset, dur), pitch in zip(this_rhythm, this_pitches):
             if onset >= limit - 0.01:
@@ -161,13 +161,13 @@ def gen_melody(ctx: Ctx) -> list[Note]:
         bar += slot_bars
 
     # resolution: a long tonic (or fifth) note over the final bar
-    if notes and _active(ctx, "melody", max(0, ctx.bars - 4)) and _active(ctx, "melody", ctx.bars - 1):
-        end = _how(ctx, ctx.bars - 1)
+    if notes and _active(ctx, name, max(0, ctx.bars - 4)) and _active(ctx, name, ctx.bars - 1):
+        end = _how(ctx, ctx.bars - 1, name)
         scale = theory.scale_pitches(ctx.root_pc, end.mode, end.lo, end.hi)
         tonic_pool = [p for p in scale if p % 12 in
                       (ctx.root_pc, (ctx.root_pc + 7) % 12)] or scale
         last_pitch = notes[-1].pitch
         pitch = _nearest(tonic_pool, last_pitch)
         notes.append(Note((ctx.bars - 1) * BEATS_PER_BAR, BEATS_PER_BAR * 0.95,
-                          pitch, round(_vel(ctx, "melody", ctx.bars - 1) * 0.9)))
+                          pitch, round(_vel(ctx, name, ctx.bars - 1) * 0.9)))
     return notes

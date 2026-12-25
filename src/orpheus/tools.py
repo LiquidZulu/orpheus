@@ -78,7 +78,10 @@ class Tools:
             Tool("change", "Change settings, as one step to undo. Values are what `look` shows: a number in "
                  "range, one of the choices, true or false. Also whole lists (parts.pad.chain, "
                  "fx.master.eq), a drawn drum pattern (parts.drums.grid, null for the style's own) and "
-                 'parts.pad.look ({"name", "color", "height"}). Nothing changes if any of it is wrong.',
+                 'parts.pad.look ({"name", "color", "height"}). To add a part: '
+                 '{"parts.flute.role": "melody", "parts.flute.instrument": "flute"}, any name, a role that '
+                 'says what it plays; it is silent until a section (or parts.flute.enabled) turns it on, and '
+                 'role "" removes it. Nothing changes if any of it is wrong.',
                  {"song": SONG,
                   "set": {"type": "object", "description": 'By path: {"parts.pad.gain": 0.6, "swing": 0.58}'},
                   "reset": {"type": "array", "items": path, "description":

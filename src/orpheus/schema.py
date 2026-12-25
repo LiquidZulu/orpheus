@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -95,11 +96,11 @@ MACROS = ("energy", "tension", "brightness", "duration", "seed", "genre")
 # What a section can be, and how much of the song's energy it plays with.
 SECTION_TYPES: dict[str, float] = {
     "intro": 0.55, "build": 0.8, "rise": 0.85, "peak": 1.0, "break": 0.5, "body": 1.0,
-    "ease": 0.8, "calm": 0.6, "outro": 0.65}
+    "ease": 0.8, "calm": 0.6, "outro": 0.65, "custom": 1.0}  # that one may have a `name`
 MOODS = ("energy", "tension", "brightness")  # a section may have its own of these
 MAX_SECTIONS = 24
 # What may be different about a part in one section, and which parts have it
-# (None: all with notes).
+# (None: all with notes), by their role.
 SECTION_PART: dict[str, tuple[str, ...] | None] = {
     "enabled": None, "instrument": ("pad", "chords", "bass", "arp", "melody"), "aux_patch": None,
     "gain": None, "octave": ("pad", "chords", "bass", "arp", "melody"),
@@ -127,7 +128,10 @@ FORMS: dict[str, list[dict]] = {
 # is for is in desk.TOGGLES.
 TOGGLES: dict[str, bool] = {"skip_aux_silence": True, "exact_sections": False}
 
-PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]  # the parts with notes
+# The parts with notes that every song has. Others can be added, under any name: their
+# `role` is the one of these that they play like.
+PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]
+MAX_ADDED = 16
 
 # modes ordered bright -> dark, used by the tension macro
 _MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
@@ -195,6 +199,47 @@ def merge_overrides(base: dict, override: dict) -> dict:
     return deep_merge(base, override)
 
 
+def added(spec: dict) -> list[str]:
+    """The parts that not every song has. In an order that only depends on their names,
+    since the order things are mixed in shows in the last bit."""
+    return sorted(set(spec["parts"]) - {*PLAYED, "texture"})
+
+
+def played(spec: dict) -> list[str]:
+    """All parts with notes of a resolved spec."""
+    return [*PLAYED, *added(spec)]
+
+
+def role(spec: dict, name: str) -> str:
+    return spec["parts"][name].get("role", name)
+
+
+def can_be_added(name: str) -> bool:
+    return bool(re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name)) and name not in (*PLAYED, "texture")
+
+
+def blank_part(role: str) -> dict:
+    """An added part that nothing was said about. It is off, but where a section wants it."""
+    part = {**copy.deepcopy(GENRE_DEFAULTS["parts"][role]), "enabled": False, "role": role}
+    _sanitize_sound(role, part, [])
+    return {**part, "chain": [], "look": {}}
+
+
+def _complete_added(spec: dict, warnings: list[str]) -> None:
+    for i, name in enumerate(added(spec)):
+        part = spec["parts"][name]
+        like = part.get("role") if isinstance(part, dict) else None
+        if like in PLAYED and can_be_added(name) and i < MAX_ADDED:
+            spec["parts"][name] = deep_merge(blank_part(like), part)
+            continue
+        if like != "":  # that is one that was removed
+            warnings.append(f"parts.{name}: " + (
+                f"only {MAX_ADDED} parts can be added" if i >= MAX_ADDED else
+                "a part's name has only a-z, 0-9 and _" if like in PLAYED else
+                f"there is no such part; to add it, give it a `role`: {', '.join(PLAYED)}"))
+        del spec["parts"][name]
+
+
 def _default_at(dotted: str) -> Any:
     node: Any = GENRE_DEFAULTS
     for p in dotted.split("."):
@@ -233,6 +278,7 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
         _clamp_path(spec, dotted, lo, hi, warnings)
     master = spec["fx"]["master"]
     master["eq"] = _eq(master.get("eq"), "fx.master.eq", warnings)
+    _complete_added(spec, warnings)
     for pname, part in spec.get("parts", {}).items():
         if not isinstance(part, dict):
             warnings.append(f"parts.{pname}: expected an object; ignoring")
@@ -243,13 +289,13 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
                 _clamp_path(spec, f"parts.{pname}.{key}", lo, hi, warnings)
         _sanitize_sound(pname, part, warnings)
         part["chain"] = effects.clean(part.get("chain"), f"parts.{pname}.chain", pname,
-                                      PLAYED, warnings)
+                                      played(spec), warnings)
         part["look"] = automation.look(part.get("look"), f"parts.{pname}.look", warnings)
     t = spec.get("tempo", {})
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
         t["max"] = min(220, max(t["min"], float(t.get("max", 96))))
-    spec["sections"] = _sections(spec.get("sections"), warnings)
+    spec["sections"] = _sections(spec.get("sections"), warnings, roles(spec))
     progs = spec.get("harmony", {}).get("progressions")
     if not progs or not isinstance(progs, list):
         warnings.append("harmony.progressions missing; using default")
@@ -258,7 +304,12 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
     return spec
 
 
-def _sections(given: Any, warnings: list[str]) -> list[dict]:
+def roles(spec: dict) -> dict[str, str]:
+    """The parts with notes, and what each plays like."""
+    return {name: role(spec, name) for name in played(spec)}
+
+
+def _sections(given: Any, warnings: list[str], parts_: dict[str, str]) -> list[dict]:
     """A song's own sections, complete and in range; none if it has a form."""
     if given is None:
         return []
@@ -285,15 +336,16 @@ def _sections(given: Any, warnings: list[str]) -> list[dict]:
         if kind not in SECTION_TYPES:
             warnings.append(f"{where}: type is one of {', '.join(SECTION_TYPES)}, not {kind!r}")
             kind = "body"
-        for key in set(section) - {"type", "share", "level", "id", "parts", *MOODS}:
+        for key in set(section) - {"type", "share", "level", "id", "parts", *MOODS, *(["name"] if kind == "custom" else [])}:
             warnings.append(f"{where}: a section has no '{key}'")
-        clean = {"type": kind, "share": number(f"{where}.share", section.get("share"), 1e-4, 1e4)}
+        named = {"name": str(section["name"])[:40]} if kind == "custom" and section.get("name") else {}
+        clean = {"type": kind, **named, "share": number(f"{where}.share", section.get("share"), 1e-4, 1e4)}
         for key in ("level", *MOODS):
             if (v := number(f"{where}.{key}", section.get(key), 0.0, 1.0)) is not None:
                 clean[key] = v
         if section.get("id"):
             clean["id"] = str(section["id"])
-        if parts := section_parts(section.get("parts"), f"{where}.parts", warnings):
+        if parts := section_parts(section.get("parts"), f"{where}.parts", warnings, parts_):
             clean["parts"] = parts
         out.append(clean)
     said = [s["share"] for s in out if s["share"] is not None]
@@ -303,8 +355,10 @@ def _sections(given: Any, warnings: list[str]) -> list[dict]:
     return out
 
 
-def section_parts(given: Any, where: str, warnings: list[str]) -> dict[str, dict]:
-    """What is different about the parts in a section, without what is wrong."""
+def section_parts(given: Any, where: str, warnings: list[str],
+                  parts_: dict[str, str]) -> dict[str, dict]:
+    """What is different about the parts in a section, without what is wrong. `parts_`:
+    those of the song (`roles`)."""
     from . import gm
     from .composer import drums, parts
     if given is None:
@@ -314,7 +368,7 @@ def section_parts(given: Any, where: str, warnings: list[str]) -> dict[str, dict
         return {}
     options = {"pattern": lambda p: parts.PATTERNS[p], "style": lambda p: drums.STYLE_NAMES}
     out: dict[str, dict] = {}
-    for name in PLAYED:  # in one order, whatever the doc's
+    for name, like in parts_.items():  # in one order, whatever the doc's
         if (part := given.get(name)) is None:
             continue
         if not isinstance(part, dict):
@@ -326,7 +380,7 @@ def section_parts(given: Any, where: str, warnings: list[str]) -> dict[str, dict
             if v is None:
                 continue
             at, wrong = f"{where}.{name}.{key}", None
-            if whose and name not in whose:
+            if whose and like not in whose:
                 wrong = f"there is no such setting for {name}"
             elif key == "enabled":
                 wrong = None if isinstance(v, bool) else f"expected true or false, got {v!r}"
@@ -338,7 +392,7 @@ def section_parts(given: Any, where: str, warnings: list[str]) -> dict[str, dict
             elif key == "aux_patch":
                 wrong = None if isinstance(v, str) else f"expected a name, got {v!r}"
             elif key in options:
-                known = options[key](name)
+                known = options[key](like)
                 wrong = None if v in known else f"it is one of {', '.join(known)}, not {v!r}"
             else:
                 lo, hi = _PART_CLAMPS[key]
@@ -356,7 +410,7 @@ def section_parts(given: Any, where: str, warnings: list[str]) -> dict[str, dict
                             f"{', '.join(SECTION_PART)} can")
         if clean:
             out[name] = clean
-    for name in set(given) - set(PLAYED):
+    for name in set(given) - set(parts_):
         warnings.append(f"{where}: there is no part '{name}'")
     return out
 
