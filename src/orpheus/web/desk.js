@@ -105,7 +105,7 @@ const desk = {
     const docSound = (part.aux_patch || "") === ((path in store.overrides
       ? store.overrides[path] : part.aux_patch) || "");
     for (const s of Object.values(track.groups).flat().flatMap(settingsIn)) {
-      if (!s.path.startsWith("parts.")) continue; // the song's own, such as its energy
+      if (!s.path.startsWith(`parts.${track.name}.`)) continue; // the song's, or another's in the arrangement
       const own = getPath(inDoc, s.path.split(".").slice(2).join("."));
       // what an added part has if nobody said
       if (!("default" in s)) store.base[s.path] = own ?? getPath(catalog.roles[track.role], s.path.split(".").slice(2).join(".")) ?? "";
