@@ -15,15 +15,18 @@ mod distortion;
 mod dynamics;
 mod fft;
 mod filters;
+mod math;
 mod modulation;
 mod pitch;
 mod repair;
 mod spectral;
 mod time;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 
-use crate::curve::Curve;
+use crate::curve::{steps, Curve, STEP};
 use crate::raw::Section;
 use crate::{Result, SR};
 
@@ -107,6 +110,15 @@ impl Effect {
         self.first("key_gain", 0)
     }
 
+    /// A setting at each frame of `x`.
+    fn line(&self, name: &str, x: &Sound) -> Vec<f32> {
+        let curve = self.get(name);
+        match curve.still() {
+            Some(v) => vec![v as f32; x.len()],
+            None => curve.follow(x.from).take(x.len()).map(|v| v as f32).collect(),
+        }
+    }
+
     fn word(&self, name: &str) -> &str {
         self.words.get(name).unwrap_or_else(|| panic!("fx {}: no {name}", self.kind))
     }
@@ -164,6 +176,7 @@ pub fn run(x: &mut Sound, chain: &[Effect], level: f64, keys: &[Option<Sound>]) 
     if chain.is_empty() || level <= 0.0 || x.is_silent() {
         return Ok(()); // no effect makes something out of nothing
     }
+    let _quick = NoDenormals::new();
     let scale = |x: &mut Sound, by: f32| x.ch.iter_mut().flatten().for_each(|s| *s *= by);
     scale(x, (1.0 / level) as f32);
     for (effect, key) in chain.iter().zip(keys) {
@@ -171,6 +184,53 @@ pub fn run(x: &mut Sound, chain: &[Effect], level: f64, keys: &[Option<Sound>]) 
     }
     scale(x, level as f32);
     Ok(())
+}
+
+/// Numbers too small to matter count as 0 while this lives. A tail that fades
+/// away ends in them, and they take a processor a hundred times as long.
+struct NoDenormals(#[allow(dead_code)] u32);
+
+#[cfg(target_arch = "x86_64")]
+impl NoDenormals {
+    fn new() -> NoDenormals {
+        let mut mode = 0u32;
+        unsafe {
+            std::arch::asm!("stmxcsr [{}]", in(reg) &mut mode);
+            let quick = mode | 0x8040;
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &quick);
+        }
+        NoDenormals(mode)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for NoDenormals {
+    fn drop(&mut self) {
+        unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &self.0) };
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+impl NoDenormals {
+    fn new() -> NoDenormals {
+        NoDenormals(0)
+    }
+}
+
+/// Multiply by a gain that is known at every step of the song and goes straight
+/// from one to the next.
+fn ride_steps(x: &mut Sound, gain: impl Fn(usize) -> f32) {
+    let mut next = gain(x.from - x.from % STEP);
+    for (at, n, frame) in steps(x.from, x.len()) {
+        let from = std::mem::replace(&mut next, gain(frame + STEP));
+        let (rise, late) = ((next - from) / STEP as f32, x.from + at - frame);
+        let [l, r] = &mut x.ch;
+        for (i, (l, r)) in l[at..at + n].iter_mut().zip(&mut r[at..at + n]).enumerate() {
+            let g = from + rise * (late + i) as f32;
+            *l *= g;
+            *r *= g;
+        }
+    }
 }
 
 /// `profile`: milliseconds that each effect takes for ten seconds of sound, the
@@ -194,6 +254,7 @@ pub fn profile(chain: &[Effect]) {
         from: SR * 20,
     };
     let (dry, key) = (sound(3.0), sound(7.0));
+    let _quick = NoDenormals::new();
     for effect in chain {
         let best = (0..5)
             .map(|_| {

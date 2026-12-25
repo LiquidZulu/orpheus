@@ -4,6 +4,7 @@
 use std::f64::consts::PI;
 
 use super::fft::Fft;
+use super::math::{to_db, to_gain};
 use super::{Effect, Sound};
 use crate::curve::{steps, Curve};
 use crate::SR;
@@ -226,80 +227,120 @@ pub fn classic(x: &mut Sound, e: &Effect) {
 
 /// Length of the filters: fine enough for a band at 31 Hz.
 const TAPS: usize = 8192;
-/// Its neighbour's window begins this long after a window.
-const HOP: usize = 8192;
-const SIZE: usize = 4 * HOP; // a window of 2 HOPs, and the filter's tail
+const SIZE: usize = 4 * TAPS;
 
 /// Filter with whatever gain (dB by Hz) `curve` gives at a frame. The filter is
-/// symmetric, so nothing is delayed. Windows that overlap each get their own,
-/// which is how it can move.
+/// symmetric, so nothing is delayed.
 fn equalize(x: &mut Sound, moves: bool, curve: impl Fn(usize) -> Vec<(f64, f64)>) {
     let mut fft = Fft::new(SIZE);
     let mut out = x.same_size();
-    let mut gains = Vec::new();
+    let (mut re, mut im) = (vec![0f32; SIZE], vec![0f32; SIZE]);
+    let mut filter = |gains: &[f32], re: &mut [f32], im: &mut [f32]| {
+        fft.forward(re, im);
+        re.iter_mut().zip(gains).for_each(|(v, g)| *v *= g);
+        im.iter_mut().zip(gains).for_each(|(v, g)| *v *= g);
+        fft.inverse(re, im);
+    };
+    if !moves {
+        // one stretch after another; what the filter smears around the ends of a
+        // stretch is wrong and left out
+        let gains = response(&curve(x.from));
+        let good = SIZE - TAPS;
+        for at in (0..x.len()).step_by(good) {
+            for (part, ch) in [&mut re, &mut im].into_iter().zip(&x.ch) {
+                let (skip, start) = ((TAPS / 2).saturating_sub(at), at.saturating_sub(TAPS / 2));
+                let n = (SIZE - skip).min(ch.len() - start);
+                part[..skip].fill(0.0);
+                part[skip..skip + n].copy_from_slice(&ch[start..start + n]);
+                part[skip + n..].fill(0.0);
+            }
+            filter(&gains, &mut re, &mut im);
+            let n = good.min(x.len() - at);
+            for (part, out) in [&re, &im].into_iter().zip(&mut out.ch) {
+                out[at..at + n].copy_from_slice(&part[TAPS / 2..TAPS / 2 + n]);
+            }
+        }
+        x.ch = out.ch;
+        return;
+    }
+    // windows that overlap, each with a filter of its own, which lets it move
+    const HOP: usize = 8192;
+    let window: Vec<f32> =
+        (0..2 * HOP).map(|i| (PI * (i as f64 + 0.5) / (2 * HOP) as f64).sin().powi(2) as f32).collect();
     let first = (x.from / HOP).saturating_sub(1);
     for k in first..=(x.from + x.len()) / HOP {
-        if gains.is_empty() || moves {
-            gains = response(&mut fft, &curve(k * HOP + HOP));
-        }
         let start = k as isize * HOP as isize - x.from as isize;
-        let (mut re, mut im) = (vec![0f32; SIZE], vec![0f32; SIZE]);
-        for i in 0..2 * HOP {
-            let at = start + i as isize;
-            if (0..x.len() as isize).contains(&at) {
+        let lo = (-start).max(0) as usize;
+        let hi = (x.len() as isize - start).clamp(lo as isize, 2 * HOP as isize) as usize;
+        re.fill(0.0);
+        im.fill(0.0);
+        for (part, ch) in [&mut re, &mut im].into_iter().zip(&x.ch) {
+            for i in lo..hi {
                 // before the first window there is nothing to fade in from
-                let w = if k == 0 && i < HOP { 1.0 } else {
-                    (PI * (i as f64 + 0.5) / (2 * HOP) as f64).sin().powi(2)
-                } as f32;
-                re[i + TAPS / 2] = x.ch[0][at as usize] * w;
-                im[i + TAPS / 2] = x.ch[1][at as usize] * w;
+                let w = if k == 0 && i < HOP { 1.0 } else { window[i] };
+                part[i + TAPS / 2] = ch[(start + i as isize) as usize] * w;
             }
         }
-        fft.forward(&mut re, &mut im);
-        for ((r, i), g) in re.iter_mut().zip(&mut im).zip(&gains) {
-            *r *= g;
-            *i *= g;
-        }
-        fft.inverse(&mut re, &mut im);
-        for i in 0..2 * HOP + TAPS {
-            let at = start + i as isize - (TAPS / 2) as isize;
-            if (0..x.len() as isize).contains(&at) {
-                out.ch[0][at as usize] += re[i];
-                out.ch[1][at as usize] += im[i];
-            }
+        filter(&response(&curve(k * HOP + HOP)), &mut re, &mut im);
+        let start = start - (TAPS / 2) as isize;
+        let lo = (-start).max(0) as usize;
+        let hi = (x.len() as isize - start).clamp(lo as isize, (2 * HOP + TAPS) as isize) as usize;
+        let at = (start + lo as isize) as usize;
+        for (part, out) in [&re, &im].into_iter().zip(&mut out.ch) {
+            out[at..at + hi - lo].iter_mut().zip(&part[lo..hi]).for_each(|(o, v)| *o += v);
         }
     }
     x.ch = out.ch;
 }
 
-/// The gain of every bin, for a filter of TAPS: smoothed by that much.
-fn response(fft: &mut Fft, curve: &[(f64, f64)]) -> Vec<f32> {
-    let db_at = |hz: f64| {
-        let next = curve.partition_point(|p| p.0 <= hz);
-        if next == 0 {
-            return curve[0].1;
-        }
-        if next == curve.len() {
-            return curve[next - 1].1;
-        }
-        let ((h0, d0), (h1, d1)) = (curve[next - 1], curve[next]);
-        d0 + (d1 - d0) * (hz / h0).ln() / (h1 / h0).ln()
-    };
-    let mut re: Vec<f32> = (0..SIZE)
+/// The gain of every bin, for a filter of TAPS. A filter of that length cannot
+/// follow every turn of the curve: each bin gets the mean of those around it,
+/// as if its impulse response were faded out over the TAPS.
+fn response(curve: &[(f64, f64)]) -> Vec<f32> {
+    const REACH: usize = 24; // bins to either side
+    let half = SIZE / 2;
+    // straight between the points, over the logarithm of Hz
+    let mut next = 0;
+    let points: Vec<(f32, f32)> = curve.iter().map(|(hz, db)| (to_db(*hz as f32), *db as f32)).collect();
+    let mut raw: Vec<f32> = (0..=half + REACH)
         .map(|k| {
-            let hz = k.min(SIZE - k) as f64 * SR as f64 / SIZE as f64;
-            10f64.powf(db_at(hz.max(1.0)) / 20.0) as f32
+            let place = to_db((k.min(2 * half - k).max(1) as f64 * SR as f64 / SIZE as f64) as f32);
+            if k <= half {
+                while next < points.len() && points[next].0 <= place {
+                    next += 1;
+                }
+            }
+            match next {
+                0 => points[0].1,
+                n if n == points.len() => points[n - 1].1,
+                n => {
+                    let ((p0, d0), (p1, d1)) = (points[n - 1], points[n]);
+                    d0 + (d1 - d0) * ((place - p0) / (p1 - p0)).clamp(0.0, 1.0)
+                }
+            }
         })
         .collect();
-    let mut im = vec![0f32; SIZE];
-    fft.inverse(&mut re, &mut im);
-    for (i, (r, m)) in re.iter_mut().zip(&mut im).enumerate() {
-        let far = i.min(SIZE - i) as f64 / (TAPS / 2) as f64;
-        *r *= if far < 1.0 { (PI * far / 2.0).cos().powi(2) as f32 } else { 0.0 };
-        *m = 0.0;
+    raw.iter_mut().for_each(|v| *v = to_gain(*v));
+    // the spectrum of a Hann window of TAPS, in bins of SIZE
+    let kernel: Vec<f32> = {
+        let sinc = |v: f64| if v.abs() < 1e-9 { 1.0 } else { (PI * v).sin() / (PI * v) };
+        let hann = |b: i32| {
+            let v = b as f64 * TAPS as f64 / SIZE as f64;
+            sinc(v) + 0.5 * (sinc(v - 1.0) + sinc(v + 1.0))
+        };
+        let all: Vec<f64> = (-(REACH as i32)..=REACH as i32).map(hann).collect();
+        let sum: f64 = all.iter().sum();
+        all.iter().map(|v| (v / sum) as f32).collect()
+    };
+    let around: Vec<f32> = (1..=REACH).rev().map(|k| raw[k]).chain(raw.iter().copied()).collect();
+    let mut out = vec![0f32; SIZE];
+    for (k, o) in out[..=half].iter_mut().enumerate() {
+        let near: &[f32; 2 * REACH + 1] = around[k..k + 2 * REACH + 1].try_into().unwrap();
+        *o = near.iter().zip(&kernel).map(|(v, w)| v * w).sum();
     }
-    fft.forward(&mut re, &mut im);
-    re
+    let (low, high) = out.split_at_mut(half + 1);
+    high.iter_mut().zip(low[1..half].iter().rev()).for_each(|(h, l)| *h = *l);
+    out
 }
 
 pub const GRAPHIC: [f64; 10] =

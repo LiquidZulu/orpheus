@@ -42,7 +42,7 @@ def _cargo_build() -> Path:
         crate = Path(__file__).resolve().parents[2] / "native"
     binary = crate / "target" / "release" / "orpheus-dsp"
     sources = [crate / "Cargo.toml", crate / ".cargo" / "config.toml",
-               *(crate / "src").glob("*.rs")]
+               *(crate / "src").rglob("*.rs")]
     if binary.exists():
         built = binary.stat().st_mtime
         if all(s.stat().st_mtime <= built for s in sources):

@@ -18,7 +18,7 @@ from __future__ import annotations
 import cmath
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from . import automation
 from .automation import Curve, Setting
@@ -72,6 +72,8 @@ class Effect:
 
 
 _SET = "it is worked out once for the whole song"
+PITCH_RUN = 3 * SR  # as in native/src/effects/pitch.rs
+SEAM = 220  # and time.rs
 SETTLED = 7  # time constants until a follower's past is 60 dB down
 
 # a turn of an LFO, or a delay, in beats
@@ -192,8 +194,8 @@ EFFECTS: dict[str, Effect] = {e.name: e for e in (
     Effect("pitch", "Change pitch", "Pitch and tempo",
            "higher or lower in the same time; mixed in, a second voice", (
                Knob("semitones", "Semitones", 12, -24, 24, 1), _mix),
-           past=lambda v: 3.2 + 0.1 * 2 ** (max(0, -v["semitones"]) / 12),
-           ahead=lambda v: 0.15 * 2 ** (max(0, -v["semitones"]) / 12)),
+           past=lambda v: 0.1 + 0.05 * 2 ** (max(0, -v["semitones"]) / 12),
+           ahead=lambda v: 0.05 + 0.05 * 2 ** (max(0, -v["semitones"]) / 12)),
     Effect("tape_speed", "Change speed", "Pitch and tempo",
            "runs slower and lower through each slice; half speed is an octave down", (
                Knob("speed", "Speed", 0.5, 0.25, 1, 0.01, still=_SET),
@@ -366,7 +368,31 @@ class Ready:
     ahead: int
     part: str | None = None  # the one it listens to
     slice: float = 0  # beats; 0: it has no slices
-    extra: dict = field(default_factory=dict)
+
+    clock: Clock | None = None
+
+    def back(self, lo: int) -> int:
+        """The first frame it has to hear, to make those from `lo` on."""
+        start = lo
+        if self.slice:
+            start = self._slice(lo)
+            if lo - start < SEAM:  # the one before still fades
+                start = self._slice(start - 1) - SEAM
+        if self.kind.name == "pitch":
+            start = lo // PITCH_RUN * PITCH_RUN
+        return max(0, start - self.past)
+
+    def on(self, hi: int) -> int:
+        """And the one after the last, to make those up to `hi`."""
+        if self.kind.name == "reverse":
+            hi = self._slice(hi - 1, 1)
+        return hi + self.ahead
+
+    def _slice(self, frame: int, on: int = 0) -> int:
+        """Where the slice around a frame begins, or one further `on`."""
+        # a frame early or late, for the cuts are rounded
+        k = math.floor(self.clock.beat((max(0, frame) + 1) / SR) / self.slice) + on
+        return round(self.clock.seconds(k * self.slice) * SR) + (1 if on else -1)
 
     def key(self) -> list:
         return [self.kind.name, self.settings, self.slice]
@@ -391,14 +417,9 @@ def ready(chain: list[dict], path: str, curves: automation.Automation, clock: Cl
         if kind.name == "fade":
             settings["end"] = float(end)
         beats = kind.slices(_longest(settings)) if kind.slices else 0
-        # a slice is as long as the slowest tempo makes it
-        slice_s = max((clock.seconds(b + beats) - clock.seconds(b) for b in
-                       range(0, max(1, round(clock.beat(frames / SR))), 4)), default=0.0) if beats else 0
-        longest, reach = _longest(settings), 0.0
-        if kind.name == "reverse":
-            reach = slice_s
-        out.append(Ready(kind, settings, math.ceil((kind.past(longest) + slice_s) * SR) + 64,
-                         math.ceil((kind.ahead(longest) + reach) * SR) + 64, part, beats))
+        longest = _longest(settings)
+        out.append(Ready(kind, settings, math.ceil(kind.past(longest) * SR) + 64,
+                         math.ceil(kind.ahead(longest) * SR) + 64, part, beats, clock))
     return out
 
 
@@ -455,7 +476,7 @@ def _cuts(e: Ready, clock: Clock, lo: int, hi: int) -> list[str]:
         return ["cuts=c"]
     times = round(e.settings["times"]) if "times" in e.settings else 1
     beats = e.slice / times
-    first = max(0, math.floor(clock.beat(max(0, lo) / SR) / e.slice) - 1) * times
+    first = max(0, math.floor(clock.beat(max(0, lo) / SR) / e.slice) - 2) * times
     cuts = []
     k = first
     while True:
@@ -464,7 +485,7 @@ def _cuts(e: Ready, clock: Clock, lo: int, hi: int) -> list[str]:
         if frame > hi and (k - first) % times == 0:
             break
         k += 1
-    return ["cuts=c/" + "/".join(map(repr, cuts)), "first=0.0"]
+    return ["cuts=c/" + "/".join(map(repr, cuts))]
 
 
 def guide() -> str:

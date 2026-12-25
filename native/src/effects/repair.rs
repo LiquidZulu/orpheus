@@ -1,12 +1,14 @@
 //! Mending: clicks, and peaks that were cut off.
 
-use super::{from_db, Effect, Sound};
+use super::math::to_gain;
+use super::{Effect, Sound};
 use crate::SR;
 
 /// A click is a jump in the slope far beyond what the sound around it does.
 pub fn click_removal(x: &mut Sound, e: &Effect) {
     let width = (e.first("width_ms", x.from) / 1000.0 * SR as f64).round() as usize;
     let far = 512;
+    let threshold = e.line("threshold", x);
     for ch in &mut x.ch {
         let bend: Vec<f32> = (0..ch.len())
             .map(|i| {
@@ -19,12 +21,11 @@ pub fn click_removal(x: &mut Sound, e: &Effect) {
         for i in 0..ch.len() {
             sums[i + 1] = sums[i] + bend[i] as f64;
         }
-        let threshold = e.get("threshold");
         let mut i = 2;
         while i + 2 < ch.len() {
             let (lo, hi) = (i.saturating_sub(far), (i + far).min(ch.len()));
             let usual = (sums[hi] - sums[lo]) / (hi - lo) as f64;
-            let limit = (usual * threshold.at(x.from + i)) as f32 + 1e-4;
+            let limit = usual as f32 * threshold[i] + 1e-4;
             if bend[i] <= limit {
                 i += 1;
                 continue;
@@ -61,12 +62,14 @@ fn bridge(x: &mut [f32], a: usize, b: usize) {
 
 /// Where the sound stays above the ceiling, let it go on over it.
 pub fn clip_fix(x: &mut Sound, e: &Effect) {
-    let ceiling = e.get("threshold");
-    let down = from_db(e.first("reduce_db", x.from)) as f32;
+    let mut ceiling = e.line("threshold", x);
+    ceiling.iter_mut().for_each(|c| *c = to_gain(*c));
+    let mut change = e.line("reduce_db", x);
+    change.iter_mut().for_each(|c| *c = to_gain(*c));
     for ch in &mut x.ch {
         let mut i = 1;
         while i + 2 < ch.len() {
-            let limit = from_db(ceiling.at(x.from + i)) as f32;
+            let limit = ceiling[i];
             if ch[i].abs() < limit {
                 i += 1;
                 continue;
@@ -83,6 +86,6 @@ pub fn clip_fix(x: &mut Sound, e: &Effect) {
             }
             i = end.max(i + 1);
         }
-        ch.iter_mut().for_each(|s| *s *= down);
+        ch.iter_mut().zip(&change).for_each(|(s, g)| *s *= g);
     }
 }

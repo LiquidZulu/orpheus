@@ -6,9 +6,10 @@
 //! So it starts afresh every few seconds of the song, one run fading into the
 //! next.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 use super::fft::Fft;
+use super::math::{angle, sin_cos};
 use super::spectral::{lay, load};
 use super::{Effect, Sound};
 use crate::curve::Curve;
@@ -23,9 +24,12 @@ pub fn pitch(x: &mut Sound, e: &Effect) {
     let mut out = x.same_size();
     let (lo, hi) = (x.from, x.from + x.len());
     for k in lo / RUN..=hi / RUN {
-        let (start, end) = ((k * RUN).max(lo), ((k + 1) * RUN + FADE).min(hi));
-        if start < end {
-            run(x, &mut out, k * RUN, (k + 1) * RUN + FADE, e.get("semitones"));
+        // each run is all there when its turn begins
+        let start = (k * RUN).saturating_sub(FADE);
+        // one that began before the sound does is only partly heard: effects.py
+        // sees to it that nobody needs that
+        if start < hi && (start >= lo || lo == 0) {
+            run(x, &mut out, start, (k + 1) * RUN, e.get("semitones"));
         }
     }
     x.blend(&out, e.get("mix"));
@@ -59,7 +63,12 @@ fn run(x: &Sound, out: &mut Sound, a: usize, b: usize, semitones: &Curve) {
     let bins = half + 1;
     // nothing may be higher than half the sample rate after the shift
     let top = ((bins as f64 / fastest.max(1.0)) as usize).min(bins);
-    let mut last: Option<(f64, Vec<[f32; 2]>, Vec<f64>)> = None;
+    let (mut heard, mut was) = (vec![[0f32; 2]; bins], vec![[0f32; 2]; bins]);
+    // in turns, as are all angles here
+    let (mut turn, mut turned) = (vec![0f32; bins], vec![0f32; bins]);
+    let mut size = vec![0f32; bins];
+    let mut peaks: Vec<usize> = Vec::new();
+    let mut before = None;
     let count = (place as usize + half) / hop + 2;
     for f in 0..count {
         // the middle of this window, stretched and in the song
@@ -73,44 +82,53 @@ fn run(x: &Sound, out: &mut Sound, a: usize, b: usize, semitones: &Curve) {
         load(x, start, &window, &mut re, &mut im);
         fft.forward(&mut re, &mut im);
         // of the louder channel, bin by bin
-        let mut heard = vec![[0f32; 2]; bins];
-        let mut size = vec![0f32; bins];
-        for k in 0..bins {
-            let j = (SIZE - k) % SIZE;
-            let l = [re[k] + re[j], im[k] - im[j]];
-            let r = [im[k] + im[j], re[j] - re[k]];
+        let there = re[1..half].iter().zip(&im[1..half]);
+        let mirrored = re[half + 1..].iter().zip(&im[half + 1..]).rev();
+        let out = heard[1..half].iter_mut().zip(&mut size[1..half]);
+        for (((h, s), (rk, ik)), (rj, ij)) in out.zip(there).zip(mirrored) {
+            let l = [rk + rj, ik - ij];
+            let r = [ik + ij, rj - rk];
             let (pl, pr) = (l[0] * l[0] + l[1] * l[1], r[0] * r[0] + r[1] * r[1]);
-            heard[k] = if pl >= pr { l } else { r };
-            size[k] = pl + pr;
+            let left = pl >= pr;
+            *h = [if left { l[0] } else { r[0] }, if left { l[1] } else { r[1] }];
+            *s = pl + pr;
         }
-        let mut turn = vec![0f64; bins];
-        if let Some((before, was, turned)) = &last {
-            let step = read - before;
-            let peaks: Vec<usize> = (2..bins - 2)
-                .filter(|&k| {
-                    size[k] > size[k - 1] && size[k] >= size[k + 1] && size[k] > size[k - 2] && size[k] >= size[k + 2]
-                })
-                .collect();
+        turn.fill(0.0);
+        if let Some(before) = before {
+            let step: f64 = read - before;
+            // whatever is 80 dB down goes with a neighbour
+            let least = size.iter().fold(0f32, |m, s| m.max(*s)) * 1e-8;
+            peaks.clear();
+            peaks.extend((2..top.min(bins - 2)).filter(|&k| {
+                let s = size[k];
+                s > least && s > size[k - 1] && s >= size[k + 1] && s > size[k - 2] && s >= size[k + 2]
+            }));
             for (n, &p) in peaks.iter().enumerate() {
                 let (h, w) = (heard[p], was[p]);
-                let moved = ((h[1] * w[0] - h[0] * w[1]) as f64).atan2((h[0] * w[0] + h[1] * w[1]) as f64);
-                let usual = TAU * p as f64 / SIZE as f64;
+                let moved = angle(h[1] * w[0] - h[0] * w[1], h[0] * w[0] + h[1] * w[1]) as f64;
+                let usual = p as f64 / SIZE as f64;
                 let off = moved - usual * step;
-                let off = off - TAU * (off / TAU).round();
+                let off = off - (off + 0.5).floor();
                 let speed = usual + if step > 0.0 { off / step } else { 0.0 };
-                let angle = turned[p] - moved + speed * hop as f64;
-                let lo = if n == 0 { 0 } else { (peaks[n - 1] + p) / 2 + 1 };
-                let hi = if n + 1 == peaks.len() { bins } else { (p + peaks[n + 1]) / 2 + 1 };
+                let on = turned[p] as f64 - moved + speed * hop as f64;
+                let angle = (on - on.floor()) as f32;
+                let lo = if n == 0 { 1 } else { (peaks[n - 1] + p) / 2 + 1 };
+                let hi = if n + 1 == peaks.len() { half } else { (p + peaks[n + 1]) / 2 + 1 };
                 turn[lo..hi].fill(angle);
-            }
-            for k in 1..half {
-                let (sin, cos) = (turn[k].sin() as f32, turn[k].cos() as f32);
-                let j = SIZE - k;
-                (re[k], im[k]) = (re[k] * cos - im[k] * sin, re[k] * sin + im[k] * cos);
-                (re[j], im[j]) = (re[j] * cos + im[j] * sin, im[j] * cos - re[j] * sin);
+                // one turn for all of the neighbourhood
+                let (sin, cos) = sin_cos(angle);
+                for (r, i) in re[lo..hi].iter_mut().zip(&mut im[lo..hi]) {
+                    (*r, *i) = (*r * cos - *i * sin, *r * sin + *i * cos);
+                }
+                let mirror = SIZE - hi + 1..SIZE - lo + 1;
+                for (r, i) in re[mirror.clone()].iter_mut().zip(&mut im[mirror]) {
+                    (*r, *i) = (*r * cos + *i * sin, *i * cos - *r * sin);
+                }
             }
         }
-        last = Some((read, heard, turn));
+        before = Some(read);
+        std::mem::swap(&mut heard, &mut was);
+        std::mem::swap(&mut turn, &mut turned);
         if top < bins {
             re[top..=SIZE - top].fill(0.0);
             im[top..=SIZE - top].fill(0.0);
@@ -132,12 +150,53 @@ fn run(x: &Sound, out: &mut Sound, a: usize, b: usize, semitones: &Curve) {
     }
 }
 
-/// Between samples, by a cubic through the four around.
+/// The cubic through four samples, `u` of the way from the second to the third.
+#[inline(always)]
+fn cubic([a, b, c, d]: [f32; 4], u: f32) -> f32 {
+    b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a)))
+}
+
+/// A sound between its samples.
 #[inline(always)]
 pub fn read_at(x: &[f32], place: f64) -> f32 {
+    // all but the ends goes this way, with a single check
+    if place >= 1.0 && place < x.len().saturating_sub(2) as f64 {
+        let i = place as usize;
+        let near: &[f32; 4] = x[i - 1..i + 3].try_into().unwrap();
+        return cubic(*near, (place - i as f64) as f32);
+    }
     let i = place.floor();
-    let u = (place - i) as f32;
     let at = |k: isize| x.get((i as isize + k) as usize).copied().unwrap_or(0.0);
-    let (a, b, c, d) = (at(-1), at(0), at(1), at(2));
-    b + 0.5 * u * (c - a + u * (2.0 * a - 5.0 * b + 4.0 * c - d + u * (3.0 * (b - c) + d - a)))
+    cubic([at(-1), at(0), at(1), at(2)], (place - i) as f32)
+}
+
+/// Read `out.len()` samples from `place` on, `rate` apart.
+pub fn read_along(x: &[f32], place: f64, rate: f64, out: &mut [f32]) {
+    if rate.abs() == 1.0 && place.fract() == 0.0 {
+        let whole = |i: usize| place as isize + rate as isize * i as isize;
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = x.get(whole(i) as usize).copied().unwrap_or(0.0);
+        }
+        return;
+    }
+    let last = place + rate * out.len() as f64;
+    let (lo, hi) = (place.min(last), place.max(last));
+    if lo < 2.0 || hi + 4.0 > x.len() as f64 {
+        out.iter_mut().enumerate().for_each(|(i, o)| *o = read_at(x, place + rate * i as f64));
+        return;
+    }
+    // near enough to start from is a place that f32 can count from
+    let base = lo.floor() - 1.0;
+    let near = &x[base as usize..];
+    let (start, rate) = (place - base, rate);
+    for (i, o) in out.iter_mut().enumerate() {
+        let p = start + rate * i as f64;
+        // between lo - 1 and hi + 1, which was checked above
+        let (k, four) = unsafe {
+            let k = p.to_int_unchecked::<i32>();
+            let at = |o: i32| *near.get_unchecked((k + o) as usize);
+            (k, [at(-1), at(0), at(1), at(2)])
+        };
+        *o = cubic(four, (p - k as f64) as f32);
+    }
 }
