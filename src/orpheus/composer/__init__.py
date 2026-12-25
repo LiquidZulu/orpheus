@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
+from functools import lru_cache
 from dataclasses import dataclass, replace
 
 from .. import automation, gm, rng, schema, theory
@@ -44,6 +46,7 @@ class Section:
     key: str  # what its random choices go by (schema.section_ids)
     index: int  # in the song's list of sections
     entry: dict  # as it is there
+    written: int  # the bars it was written for: more than it has, if it was trimmed plainly
     letter: str = "A"  # harmonic/melodic material: A = home, B/C = contrast
 
     @property
@@ -109,14 +112,17 @@ def humanize(notes: list[Note], amount_at, stream_at) -> list[Note]:
     return out
 
 
-def plan_sections(entries: list[dict], clock: Clock) -> list[Section]:
+def plan_sections(spec: dict, clock: Clock) -> list[Section]:
     out: list[Section] = []
+    entries = schema.sections(spec)
     bar, ids = 0, schema.section_ids(entries)
+    plain = spec["toggles"]["plain_trims"]
     for index, bars in clock.sections:
         entry = entries[index]
         out.append(Section(bar, bars, entry.get("level", schema.SECTION_TYPES[entry["type"]]),
                            entry.get("name", entry["type"]),
-                           ids[index], index, entry))
+                           ids[index], index, entry,
+                           max(bars, entry.get("written", 0)) if plain else bars))
         bar += bars
     return out
 
@@ -175,8 +181,10 @@ def plan_form(spec: dict, sections: list[Section], base_labels: tuple, contrast_
 def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
                          key_root_pc: int, mode_at, sections: list[Section], at
                          ) -> tuple[list[tuple[int, theory.Chord]], list[str],
-                                    dict[str, list[str]]]:
-    """`at(path, bar, rest)` is where a setting is by then, `mode_at(bar)` the mode."""
+                                    dict[str, list[str]], Callable[[int, int], theory.Chord]]:
+    """The last one gives the chord so many bars into a section, going by one of its
+    bars, also past its end: a motif must not depend on how long that is.
+    `at(path, bar, rest)` is where a setting is by then, `mode_at(bar)` the mode."""
     harmony = spec["harmony"]
 
     def contrast_at(bar: int) -> float:
@@ -188,41 +196,59 @@ def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
     main, progs = plan_form(spec, sections, base_labels, contrast_at)
     ext = float(harmony["extensions"])
 
-    timeline: list[tuple[int, theory.Chord]] = []
-    for s in sections:
+    def chords_of(s: Section, bars: int, written: int) -> list[tuple[int, theory.Chord]]:
+        """As it is written for so many bars, and for as many as it gets."""
+        timeline: list[tuple[int, theory.Chord]] = []
+        last = s.start_bar + s.bars - 1  # to ask for settings by
         r = rng.stream(*base_labels, "progression", "slots", s.key)
         rv = rng.stream(*base_labels, "form", "phrases", s.key)
         prog = progs.get(s.letter, main)
         bar, k = s.start_bar, 0
-        end = s.start_bar + s.bars
-        while bar < end:
+        end, stop = s.start_bar + written, s.start_bar + bars
+        while bar < stop:
             # long sections breathe as AABA phrases: the third block of
             # every four plays a rotated variant of the progression
             this = prog
-            block = max(1, len(prog) * bars_at(bar))
+            block = max(1, len(prog) * bars_at(min(bar, last)))
             if k and end - bar < block:
                 # no room for all of it: its last chords, which lead on to
                 # whatever comes next
-                this = prog[-max(1, math.ceil((end - bar) / bars_at(bar))):]
-            elif (k % 4 == 2 and s.bars >= 3 * block and rv.random() < contrast_at(bar)):
+                this = prog[-max(1, math.ceil((end - bar) / bars_at(min(bar, last)))):]
+            elif (k % 4 == 2 and written >= 3 * block and rv.random() < contrast_at(min(bar, last))):
                 this = _rotate(prog, len(prog) // 2 or 1)
             for symbol in this:
                 cb = bar
-                if cb >= end:
+                if cb >= stop:
                     break
-                mode = mode_at(cb)
+                mode = mode_at(min(cb, last))
                 try:
                     chord = theory.parse_roman(symbol, key_root_pc, mode)
                 except ValueError:
                     chord = theory.parse_roman("i", key_root_pc, mode)
                 # extension policy: seeded, stable per slot
-                if len(chord.intervals) == 3 and r.random() < at("harmony.extensions", cb, ext):
+                if len(chord.intervals) == 3 and r.random() < at("harmony.extensions", min(cb, last), ext):
                     seventh = 10 if chord.is_minorish or chord.degree in (4, 6) else 11
                     chord = theory.Chord(chord.symbol, chord.root_pc,
                                          chord.intervals + [seventh], chord.degree)
                 timeline.append((cb, chord))
-                bar += bars_at(cb)
+                bar += bars_at(min(cb, last))
             k += 1
+        return timeline
+
+    timeline = [chord for s in sections for chord in chords_of(s, s.bars, s.written)]
+
+    @lru_cache(maxsize=None)
+    def longer(index: int) -> list[tuple[int, theory.Chord]]:
+        s = sections[index]
+        return chords_of(s, max(s.bars, MOTIF_BARS), max(s.written, MOTIF_BARS))
+
+    def chord_in(bar: int, on: int) -> theory.Chord:
+        index = next(i for i, s in enumerate(sections) if s.start_bar <= bar < s.start_bar + s.bars)
+        s = sections[index]
+        if bar + on < s.start_bar + s.bars or bar - s.start_bar + on >= MOTIF_BARS:
+            return chord_at(timeline, bar + on)
+        return chord_at(longer(index), bar + on)
+
     # resolve the ending to the tonic
     if timeline:
         last_bar = timeline[-1][0]
@@ -230,7 +256,7 @@ def build_chord_timeline(spec: dict, bars: int, base_labels: tuple,
         tonic_sym = "i" if theory.mode_scale(mode)[2] == 3 else "I"
         tonic = theory.parse_roman(tonic_sym, key_root_pc, mode)
         timeline[-1] = (last_bar, tonic)
-    return timeline, main, progs
+    return timeline, main, progs, chord_in
 
 
 def section_at(sections: list[Section], bar: int) -> Section:
@@ -266,12 +292,13 @@ def plan(spec: dict, cue: dict, video_seed: str, warnings: list[str]
     return curves, clock
 
 
+MOTIF_BARS = 4  # the longest there is
 BEATS_EVERY_S = 0.1  # how closely code hears of a tempo that moves
 
 
 def outline(spec: dict, clock: Clock, duration: float) -> dict:
     """The song as the code of an automation gets to know it (curve-runner.js)."""
-    sections = plan_sections(schema.sections(spec), clock)
+    sections = plan_sections(spec, clock)
     count = Counter(s.name for s in sections)
     song = spec["_derived"]
     out = []
@@ -307,7 +334,7 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         return curve.at(clock.seconds(bar * BEATS_PER_BAR)) if curve else rest
 
     bars = clock.bars
-    sections = plan_sections(schema.sections(spec), clock)
+    sections = plan_sections(spec, clock)
 
     # --- key and mode ------------------------------------------------------
     r_key = rng.stream(*base, "key")
@@ -333,14 +360,14 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
     mode = mode_at(0)
 
     # --- form --------------------------------------------------------------
-    timeline, progression, form = build_chord_timeline(
+    timeline, progression, form, chord_in = build_chord_timeline(
         spec, bars, base, root_pc, mode_at, sections, at)
 
     swing = float(spec.get("swing", 0.5))
     ctx = parts_mod.Ctx(
         spec=spec, bars=bars, sections=sections, timeline=timeline,
         root_pc=root_pc, mode_at=mode_at, at=at,
-        base_labels=base, chord_at=lambda b: chord_at(timeline, b),
+        base_labels=base, chord_at=lambda b: chord_at(timeline, b), chord_in=chord_in,
         energy_at=energy_at, mood_at=mood_at,
         swing_time=lambda tt: swing_time(tt, at("swing", tt / BEATS_PER_BAR, swing)),
         section_at=lambda b: section_at(sections, b),

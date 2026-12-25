@@ -27,6 +27,7 @@ class Ctx:
     at: Callable  # (path, bar, rest): where a setting is by then
     base_labels: tuple
     chord_at: Callable
+    chord_in: Callable  # (bar, on): so many bars on in the same section, however long that is
     energy_at: Callable
     swing_time: Callable
     mood_at: Callable  # (energy, tension or brightness; bar)

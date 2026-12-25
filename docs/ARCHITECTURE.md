@@ -49,6 +49,16 @@ comes from a stream of its own, named after the section and the bar's number in 
 voice leading, is carried over a border. What does change is the end of a section: its last
 bar has the drum fill, and its last chords are the end of the progression.
 
+**Ripples** change one section by whole bars and move all after it along. For that the tempo
+is held (`tempo.bpm`), each section says its `bars`, and `duration` follows. These
+count only while they add up (`plan_clock`): set the length by hand, and it is shares again. In
+exact mode the held tempo and the shares are enough. What must stay as it is may not
+know where in the song it is, nor how long another section is: patterns count from the start of
+their section, a motif takes its chords from its own section (`chord_in`), and stems are cut
+anew from the start of each (`marks` in stems.py), so that a synth starts at the same place in its
+notes, and is measured on the same ones. A section that was trimmed also keeps what it was
+`written` for; with the `plain_trims` toggle it is composed for that many bars and cut off.
+
 The same goes for inserting and removing them: a stream is named by the section's `id`, or
 its type and number (`schema.section_ids`), and whoever changes the list writes the ids down
 first (`schema.identified`, and in `form.js`). Its chords and motif go by its type, not by

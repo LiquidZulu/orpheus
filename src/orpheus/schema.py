@@ -126,7 +126,7 @@ FORMS: dict[str, list[dict]] = {
 # Switches for how the engine works, in a cue's `toggles`. They are for the odd song
 # that needs one: docs/AUTHORING.md tells authors to leave them alone. What each
 # is for is in desk.TOGGLES.
-TOGGLES: dict[str, bool] = {"skip_aux_silence": True, "exact_sections": False}
+TOGGLES: dict[str, bool] = {"skip_aux_silence": True, "exact_sections": False, "plain_trims": False}
 
 # The parts with notes that every song has. Others can be added, under any name: their
 # `role` is the one of these that they play like.
@@ -295,6 +295,12 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
         t["max"] = min(220, max(t["min"], float(t.get("max", 96))))
+        held = t.get("bpm")  # by a ripple edit, so that the rest of the song stays as it is
+        if held is not None and (isinstance(held, bool) or not isinstance(held, (int, float))
+                                 or not 30 <= held <= 260):
+            warnings.append(f"tempo.bpm: expected a number from 30 to 260, got {held!r}")
+            held = None
+        t["bpm"] = held
     spec["sections"] = _sections(spec.get("sections"), warnings, roles(spec))
     progs = spec.get("harmony", {}).get("progressions")
     if not progs or not isinstance(progs, list):
@@ -336,10 +342,13 @@ def _sections(given: Any, warnings: list[str], parts_: dict[str, str]) -> list[d
         if kind not in SECTION_TYPES:
             warnings.append(f"{where}: type is one of {', '.join(SECTION_TYPES)}, not {kind!r}")
             kind = "body"
-        for key in set(section) - {"type", "share", "level", "id", "parts", *MOODS, *(["name"] if kind == "custom" else [])}:
+        for key in set(section) - {"type", "share", "bars", "written", "level", "id", "parts", *MOODS, *(["name"] if kind == "custom" else [])}:
             warnings.append(f"{where}: a section has no '{key}'")
         named = {"name": str(section["name"])[:40]} if kind == "custom" and section.get("name") else {}
         clean = {"type": kind, **named, "share": number(f"{where}.share", section.get("share"), 1e-4, 1e4)}
+        for key in ("bars", "written"):
+            if (v := number(f"{where}.{key}", section.get(key), 1, 2000)) is not None:
+                clean[key] = round(v)
         for key in ("level", *MOODS):
             if (v := number(f"{where}.{key}", section.get(key), 0.0, 1.0)) is not None:
                 clean[key] = v

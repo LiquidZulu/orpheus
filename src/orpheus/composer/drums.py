@@ -130,7 +130,7 @@ def gen_drums(ctx: Ctx, name: str = "drums") -> list[Note]:
         eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(energy, 1e-6))))
         b0 = bar * BEATS_PER_BAR
 
-        is_fill_bar = (local % 8 == 7 or local == section.bars - 1 or bar == last_bar - 1) and r.random() < ctx.part(name, "fills", bar, 0.4)
+        is_fill_bar = (local % 8 == 7 or local == section.written - 1 or bar == last_bar - 1) and r.random() < ctx.part(name, "fills", bar, 0.4)
         phrase_start = local % 8 == 0 and bar != 0
 
         if bar == last_bar:
@@ -140,7 +140,7 @@ def gen_drums(ctx: Ctx, name: str = "drums") -> list[Note]:
                 notes.append(Note(b0, 2.0, gm.DRUMS["crash"], round(base_vel * 0.6)))
             break
 
-        for inst, beat, vel, weight in drawn[bar % len(drawn)] if drawn else template:
+        for inst, beat, vel, weight in drawn[local % len(drawn)] if drawn else template:
             if weight > eff:
                 continue
             if is_fill_bar and beat >= 3.0 and inst.startswith(("hat", "shaker")):

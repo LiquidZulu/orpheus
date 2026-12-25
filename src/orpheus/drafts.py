@@ -209,6 +209,9 @@ class Edit:
             for path in stage:
                 was = self.value(path)
                 value = _checked(self.setting(path), values[path], self.cue["duration"])
+                if ripple := re.fullmatch(r"sections\.(\d+)\.bars", path):
+                    done[path] = self._ripple(int(ripple[1]), value)
+                    continue
                 if path.endswith(".role"):
                     self._change_role(path.split(".")[1], value, values)
                     done[path] = (was, value)
@@ -221,6 +224,8 @@ class Edit:
                     for lane in value:
                         self._automatable(lane["knob"])
                 self._put(path, value)
+                if path in ("tempo.min", "tempo.max", "energy_curve") and self.spec["tempo"]["bpm"]:
+                    self._put("tempo.bpm", None)  # asked for another
                 if path == "energy_curve" and self.spec["sections"]:
                     self._put("sections", [])
                     self.notes.append("the song has the sections of that form now, not its own")
@@ -308,6 +313,58 @@ class Edit:
             self.overrides.pop(path, None)
         else:
             self.overrides[path] = value
+
+    def _ripple(self, index: int, bars: int | None) -> tuple[int, int]:
+        """Give a section so many bars, and move all after it along as they are. The page
+        does the same (form.js `ripple`)."""
+        from .composer import plan
+        if not bars:
+            raise EditError(f"sections.{index}.bars is a number of bars; for its share of the song, set the share")
+        if any(lane["knob"].startswith("tempo.") and not lane["muted"] for lane in self.lanes):
+            raise EditError("the tempo is automated, so the rest cannot stay as it is: mute that first")
+        _, clock = plan(self.spec, self.cue, str(self.video.get("seed", self.video.get("title", ""))), [])
+        duration = self.cue["duration"]
+        starts, at = [], 0
+        for _, n in clock.sections:
+            starts.append(clock.seconds(at * 4))
+            at += n
+        k = next((k for k, (i, _) in enumerate(clock.sections) if i == index), None)
+        if k is None:
+            raise EditError(f"section {index} is left out: the song is too short for it")
+        was, bars = clock.sections[k][1], round(bars)
+        lengths = [b - a for a, b in zip(starts, [*starts[1:], duration])]
+        by = (bars - was) * 240 / clock.steady
+        lengths[k] += by
+        total = round(sum(lengths), 3)
+        limits = self.settings["duration"]
+        if lengths[k] <= 0 or not limits["min"] <= total <= limits["max"]:
+            raise EditError(f"the song would be {total:g} s: it goes from {limits['min']:g} to {limits['max']:g}")
+        old = self.value("sections")
+        entries = []
+        for j, ((i, n), length) in enumerate(zip(clock.sections, lengths)):
+            entry = {key: v for key, v in old[i].items() if key not in ("bars", "written")}
+            entry["share"] = round(length / sum(lengths), 9)
+            now = bars if j == k else n
+            if not self.spec["toggles"]["exact_sections"]:
+                entry["bars"] = now
+            if (most := max(old[i].get("written", 0), n)) > now:
+                entry["written"] = most
+            entries.append(entry)
+        end = starts[k] + lengths[k] - by
+
+        def moved(t: float) -> float:
+            return t + by if t >= end - 0.005 else min(t, max(starts[k], end + by)) if t > starts[k] else t
+
+        lanes = [{**lane, "points": [{**p, "at": round(moved(p["at"]), 3)} for p in lane["points"]]}
+                 for lane in self.lanes]
+        self._put("sections", entries)
+        self._put("duration", total)
+        self._put("tempo.bpm", clock.steady)
+        if lanes:
+            self._put("automation", lanes)
+        self._look_again()
+        self.notes.append(f"the song is now {total:g} s, at the same tempo; the other sections are as they were")
+        return was, bars
 
     def _change_role(self, name: str, role: str, values: Overrides) -> None:
         """Add a part, have it play like another, or remove it."""

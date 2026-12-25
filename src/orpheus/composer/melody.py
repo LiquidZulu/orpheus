@@ -48,8 +48,7 @@ def _motif_pitches(r, ctx: Ctx, rhythm, start_bar: int, how: How) -> list[int]:
     cur = _nearest(scale, (lo + hi) // 2)
     out = []
     for onset, _ in rhythm:
-        bar = start_bar + int(onset // BEATS_PER_BAR)
-        chord = ctx.chord_at(bar)
+        chord = ctx.chord_in(start_bar, int(onset // BEATS_PER_BAR))
         chord_pool = [p for p in scale if p % 12 in chord.tones_pc()] or scale
         strong = (onset % 2.0) == 0.0
         roll = r.random()

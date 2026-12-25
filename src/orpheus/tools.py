@@ -28,6 +28,7 @@ parts.pad.synth.detune. Start with `studio` (what is open, and so what "this son
 `look` for the paths, ranges and values. `change` sets them, `automate` has one follow a curve \
 over the song, drawn or written as JavaScript, `edit_list` is for effects, equalizer bands and sections. \
 The song's length stays when a section's `share` of it changes: the others make room. \
+Setting its `bars` ripples instead: the others stay as they are and the song's length follows. \
 `guide` explains how to choose well. Leave `save` to when the person asks for it. You cannot hear \
 the result: say what you did, and let them listen."""
 

@@ -113,6 +113,13 @@ TOGGLES = [
            "sections of only a few bars.",
      "off": "The nearest end of a 4-bar phrase, where the music can change without a stumble. The "
             "tempo stays even, but the edge can be up to 2 bars from where you let go."},
+    {"path": "toggles.plain_trims", "label": "Trim without a new ending", "type": "switch",
+     "about": "What happens to a section that you make shorter with Shift: a ripple. The others stay "
+              "as they are either way.",
+     "on": "It stops earlier, and what is left is just as it was. The chords may stop half-way "
+           "through, and there is no drum fill into the next section.",
+     "off": "Its last bars are written again, so that the chords lead on to the next section and the "
+            "drum fill comes in time. Usually only a bar or so changes."},
 ]
 
 # part -> how it plays: its own controls, before those every part has
@@ -226,6 +233,9 @@ def _sections(spec: dict) -> dict[str, dict]:
         for control in (
                 {**_select(f"{base}.type", "Type", list(schema.SECTION_TYPES))},
                 _slider(f"{base}.share", "Share of the song, against the others'", 1e-4, 1e4, 0, **still),
+                _slider(f"{base}.bars", "Bars it lasts; to set it is a ripple: all after it move along, "
+                        "the song's length follows", 1, 2000, 1, optional=True,
+                        unit="null: by its share", **still),
                 *(_slider(f"{base}.{mood}", f"Its own {mood}", 0, 1, 0.01, optional=True,
                           unit="null: the song's", **still) for mood in schema.MOODS)):
             out[control["path"]] = control
@@ -286,6 +296,9 @@ def settings(spec: dict) -> dict[str, dict]:
 
     look([SONG, TOGGLES])
     out |= _sections(spec)
+    out["tempo.bpm"] = _slider("tempo.bpm", "Tempo that ripples hold", 30, 260, 0, optional=True,
+                               unit="null: by tempo.min, tempo.max and the energy",
+                               still="automate tempo.min and tempo.max")
     for track in tracks(spec):
         base = f"parts.{track['name']}"
         if track["added"]:

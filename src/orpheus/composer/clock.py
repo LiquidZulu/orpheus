@@ -12,6 +12,7 @@ from ..constants import SR
 from ..midi import Note
 
 BEATS_PER_BAR = 4
+HELD_WITHIN_S = 0.05
 PHRASE = 4  # bars; where a section can end and still sound finished
 
 
@@ -22,6 +23,7 @@ class Clock:
                  sections: list[tuple[int, int]] | None = None):
         """`sections`: (which of the song's, its bars), in order."""
         self.bpm, self.bars = bpm, bars
+        self.steady = bpm  # what sections bend away from, if they do
         self.sections = sections or []
         self.moving, self.moves = moving, moving is not None
         self.key = f"{bpm}/{moving.key if moving else ''}"  # for cache keys
@@ -64,10 +66,20 @@ def plan_clock(spec: dict, cue: dict, video_seed: str, automation: Automation) -
     """The tempo and how many bars each section has. They end with a whole phrase;
     or, with the `exact_sections` toggle, after exactly their share of the
     seconds, which takes a slightly different tempo in each."""
-    clock = _even_clock(spec, cue, video_seed, automation)
-    shares = [s["share"] for s in schema.sections(spec)]
-    if spec["toggles"]["exact_sections"]:
-        return _exact(clock, shares, float(cue["duration"]))
+    entries, duration = schema.sections(spec), float(cue["duration"])
+    shares = [s["share"] for s in entries]
+    held = None if any(automation.curves.get(f"tempo.{end}") for end in ("min", "max")) else (
+        spec["tempo"].get("bpm"))
+    exact = spec["toggles"]["exact_sections"]
+    bars = [s.get("bars") for s in entries]
+    # Rippled: the tempo stays, and so do the bars of each section. Only for as long
+    # as they are what the song's length says, or it was set by hand since.
+    if held and not exact and all(bars) and abs(
+            sum(bars) * BEATS_PER_BAR * 60 / held - duration) < HELD_WITHIN_S:
+        return Clock(held, sum(bars), None, list(enumerate(bars)))
+    clock = Clock(held, 0) if held and exact else _even_clock(spec, cue, video_seed, automation)
+    if exact:
+        return _exact(clock, shares, duration)
     clock.sections = [(i, n * PHRASE) for i, n in lay_out(shares, clock.bars // PHRASE)]
     return clock
 
@@ -105,15 +117,17 @@ def _exact(even: Clock, shares: list[float], duration: float) -> Clock:
     sections = list(zip(kept, bars))
     faster = [n * BEATS_PER_BAR / b for n, b in zip(bars, beats)]
     if all(abs(f - 1) < 1e-4 for f in faster):
-        return Clock(even.bpm, sum(bars), even.moving, sections)
+        return Clock(even.bpm, sum(bars), even.moving, sections)  # as even as it was
     samples, k = [], 0
     for i in range(int((duration + TAIL_S) * SR) // STEP + 2):
         t = i * STEP / SR
         while k < len(kept) - 1 and t >= ends[k + 1]:
             k += 1
         samples.append(even.tempo(t) * faster[k])
-    return Clock(round(sum(bars) * BEATS_PER_BAR * 60 / duration, 3), sum(bars), Curve(samples),
-                 sections)
+    clock = Clock(round(sum(bars) * BEATS_PER_BAR * 60 / duration, 3), sum(bars), Curve(samples),
+                  sections)
+    clock.steady = even.bpm
+    return clock
 
 
 def _even_clock(spec: dict, cue: dict, video_seed: str, automation: Automation) -> Clock:

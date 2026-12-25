@@ -71,6 +71,7 @@ class Take:
         self.set_playhead(0.0)
 
         self._stems = []
+        marks = tuple(round(clock.seconds(s.start_bar * 4) * SR) for s in comp.sections[1:])
         for stem in comp.stems:
             part = spec["parts"][stem.part]
             usual = stem.name == stem.part
@@ -82,11 +83,11 @@ class Take:
             _check_knobs(stem.name, knobs, patch, warnings)
             if usual:
                 knobs = {**knobs, **curves.under(f"parts.{stem.name}.synth")}
-            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, sf2,
+            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, marks, sf2,
                         {} if patch else knobs)
             self._stems.append(
                 AuxStem(scheduler, stem, comp.bpm, cue["duration"],
-                        self.frames + MARGIN_FRAMES, patch, gm,
+                        self.frames + MARGIN_FRAMES, marks, patch, gm,
                         backends.patch_settings(patch, knobs),
                         spec["toggles"]["skip_aux_silence"])
                 if patch else gm)
@@ -139,6 +140,7 @@ class Take:
             "cue": cue_id,
             "duration": cue["duration"],
             "bpm": comp.bpm,
+            "steady_bpm": clock.steady,
             "key": f"{comp.key_root} {comp.mode}",
             "progression": comp.progression,
             "form": comp.form,

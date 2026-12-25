@@ -164,7 +164,8 @@ closely can have its own instead, in its `overrides`:
   "sections": [{"type": "intro", "share": 1},
                {"type": "peak", "share": 3, "parts": {"flute": {"enabled": true}}}]
   ```
-- `id`: the studio writes these. A section's music goes by it, so leave them as they are.
+- `id`, `bars`, `written`, and the cue's `tempo.bpm`: the studio writes these, when someone
+  edits by ear. The music goes by them, so leave them as they are.
 
 Sections win over `energy_curve`. Leave them out unless the script asks for them.
 
