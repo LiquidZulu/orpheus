@@ -305,12 +305,12 @@ const refreshers = new WeakMap(); // a control's element -> { paths, show }
 function buildControl(item) {
   if (item.type in shapes) return buildShape(item);
   const { nodes, input, show, className } = ({
-    slider: item.look ? lookControl : knobControl, toggle: toggleControl, seed: seedControl, sound: soundControl,
+    slider: item.look ? lookControl : knobControl, switch: switchControl, seed: seedControl, sound: soundControl,
   }[item.type] || menuControl)(item, (v) => store.set(item.path, v));
   const paths = [item.path, item.instrument].filter(Boolean);
   const wrap = el("div", { className: `ctl ${className}` });
-  const label = el("label", { textContent: item.label,
-                              title: `${item.path}\ndouble-click: back to the doc's value` });
+  const label = el("label", { textContent: item.label, // one that is `explained` needs no title
+                              title: item.about ? "" : `${item.path}\ndouble-click: back to the doc's value` });
   label.addEventListener("dblclick", () => store.reset(paths));
   input.id = `ctl-${item.path}`;
   label.htmlFor = input.id;
@@ -361,10 +361,42 @@ function knobControl(item) {
   };
 }
 
-function toggleControl(item, commit) {
+function switchControl(item, commit) {
   const input = el("input", { type: "checkbox" });
   input.addEventListener("change", () => commit(input.checked));
-  return { className: "", nodes: [input], input, show: (v) => { input.checked = !!v; } };
+  return { className: "switch", nodes: [input], input, show: (v) => { input.checked = !!v; } };
+}
+
+/* What a switch does and what speaks for either side, beside the pointer while it is over
+ * `node`, or under it when it gets there by keyboard. */
+function explained(node, { about, on, off }) {
+  const box = $("#explain");
+  const side = (name, text) => el("p", {}, el("b", { textContent: name }), ` ${text}`);
+  const show = (x, y) => {
+    if (box.of !== node) {
+      box.of = node;
+      box.replaceChildren(el("p", { textContent: about }), side("On:", on), side("Off:", off));
+      box.hidden = false;
+    }
+    const { offsetWidth: w, offsetHeight: h } = box;
+    box.style.left = `${clamp(x + 14, 4, Math.max(4, innerWidth - w - 4))}px`;
+    box.style.top = `${y + 18 + h > innerHeight - 4 ? Math.max(4, y - h - 10) : y + 18}px`;
+  };
+  const hide = () => {
+    if (box.of !== node) return;
+    box.of = null;
+    box.hidden = true;
+  };
+  node.addEventListener("pointermove", (e) => show(e.clientX, e.clientY));
+  node.addEventListener("pointerleave", hide);
+  node.addEventListener("focusin", (e) => {
+    if (!e.target.matches(":focus-visible")) return;
+    const { left, bottom } = node.getBoundingClientRect();
+    show(left, bottom - 12);
+  });
+  node.addEventListener("focusout", hide);
+  node.querySelector("input").setAttribute("aria-describedby", box.id);
+  return node;
 }
 
 function seedControl(item, commit) {
