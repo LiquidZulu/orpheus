@@ -89,14 +89,34 @@ def block(out: Path, channels: list[tuple[float | str, bool, list[Section]]],
           texture: tuple[Path, float | str] | None, eq: list[dict], **params: float | str) -> None:
     """Mix and master one stretch of a song from its tracks: (gain, pumped,
     pieces). `params` are the numeric fields of `Block` in block.rs."""
-    cmd = [build(), "block", f"out={out}", *_numbers(params), *_bands(eq)]
+    _run([build(), "block", f"out={out}", *_mix(channels, texture, eq, params)], "mixing")
+
+
+def stems(to: list[Path | None], channels: list, texture: tuple | None, eq: list[dict],
+          gain: float, level: float, dry: bool, **params: float | str) -> None:
+    """The same stretch as `block`, but every channel by itself, into the WAV that
+    `to` names for it (none: only heard by the compressor). The texture's is
+    last. They add up to the song, unless `dry`: then the master's effects are
+    left out."""
+    _run([build(), "stems", f"gain={gain!r}", f"level={level!r}", f"dry={int(dry)}",
+          *_mix(channels, texture, eq, params, to)], "mixing stems")
+
+
+def _mix(channels: list, texture: tuple | None, eq: list[dict], params: dict,
+         to: list[Path | None] = ()) -> list[str]:
+    files = iter(to)
+
+    def goes_to() -> list[str]:
+        return [f"to={file}"] if (file := next(files, None)) else []
+
+    out = [*_numbers(params), *_bands(eq)]
     for gain, pumped, pieces in channels:
-        cmd.append(f"channel={_number(gain)}:{int(pumped)}")
-        cmd += [f"section={p}" for p in pieces]
+        out += [f"channel={_number(gain)}:{int(pumped)}", *goes_to(),
+                *(f"section={p}" for p in pieces)]
     if texture is not None:
         path, gain = texture
-        cmd.append(f"texture={_number(gain)}:{path}")
-    _run(cmd, "mixing")
+        out += [f"texture={_number(gain)}:{path}", *goes_to()]
+    return out
 
 
 def _number(value: float | str) -> str:

@@ -1,6 +1,6 @@
 //! `track`: a stretch of one stem with its own effects. `block`: a stretch of
 //! the cue, mixed from tracks and mastered. `export`: a cue's blocks to a
-//! finished WAV.
+//! finished WAV. `stems`: a stretch of the cue again, but each track on its own.
 //!
 //! Each needs nothing but what is around it one step before, so they can be
 //! made in any order and at the same time. Everything with a memory (the
@@ -60,6 +60,8 @@ pub struct Channel {
     pub pumped: bool,
     /// End to end, in order.
     pub pieces: Vec<Section>,
+    /// For `stems`: the WAV it goes to, if it is wanted.
+    pub to: Option<PathBuf>,
 }
 
 /// A stem's own tone controls. The defaults change nothing.
@@ -98,6 +100,14 @@ impl Default for Strip {
     }
 }
 
+/// A loop under the whole cue.
+pub struct Texture {
+    pub path: PathBuf,
+    pub gain: Curve,
+    /// As in `Channel`.
+    pub to: Option<PathBuf>,
+}
+
 pub struct Block {
     pub out: PathBuf,
     pub start: usize,
@@ -109,8 +119,7 @@ pub struct Block {
     /// everything with a memory to settle.
     pub lead: usize,
     pub channels: Vec<Channel>,
-    /// A loop, and its gain.
-    pub texture: Option<(PathBuf, Curve)>,
+    pub texture: Option<Texture>,
     pub bpm: f64,
     /// How many beats have gone by at each frame, when the tempo moves.
     pub beats: Option<Curve>,
@@ -135,23 +144,13 @@ pub fn run(b: &Block) -> Result<()> {
     let from = settle.saturating_sub(MARGIN);
     let len = b.start + b.frames + MARGIN - from;
 
-    let env = match b.pump.still() {
-        Some(depth) if depth <= 0.01 => None,
-        _ => Some(pump_envelope(from, len, b)),
-    };
+    let env = pump(from, len, b);
     let mut x = vec![[0f32; 2]; len];
     for channel in &b.channels {
-        let mut gains = channel.gain.follow(from).map(|g| g as f32);
-        let env = env.as_ref().filter(|_| channel.pumped);
-        for (i, (o, s)) in x.iter_mut().zip(join(&channel.pieces, from, len, 0)?).enumerate() {
-            let gain = gains.next().unwrap();
-            let g = env.map_or(gain, |e| gain * e[i]);
-            o[0] += s[0] * g;
-            o[1] += s[1] * g;
-        }
+        add_channel(&mut x, channel, env.as_deref(), from)?;
     }
-    if let Some((path, gain)) = &b.texture {
-        add_loop(&mut x, path, gain, from)?;
+    if let Some(texture) = &b.texture {
+        add_loop(&mut x, texture, from)?;
     }
 
     saturate(&mut x, &b.saturation, from);
@@ -159,12 +158,127 @@ pub fn run(b: &Block) -> Result<()> {
     let mut out = master(&x, b, settle).split_off(b.start - settle);
     fades(&mut out, b);
     let energy = out.iter().flatten().map(|s| (*s as f64).powi(2)).sum();
+    follow_volume(&mut out, b);
+    raw::write(&b.out, &out, Some(energy))
+}
+
+/// How `stems` finishes them.
+pub struct Finish {
+    /// As in `export`.
+    pub gain: f64,
+    pub level: f64,
+    /// Leave out the master effects and the limiter.
+    pub dry: bool,
+}
+
+/// Writes each channel that has somewhere to go into its WAV, at its place in
+/// the cue.
+///
+/// Together they are the song. What the master does is either the same for each
+/// part as for their sum (filters, reverb, wow), or it is a gain that depends on
+/// the sum (saturation, compressor, limiter): that gain is worked out from the
+/// whole mix, and every part gets it.
+pub fn stems(b: &Block, finish: &Finish) -> Result<()> {
+    let settle = b.start.saturating_sub(b.lead);
+    let from = settle.saturating_sub(MARGIN);
+    let len = b.start + b.frames + MARGIN - from;
+
+    let env = pump(from, len, b);
+    // the whole mix first, then the parts that are wanted
+    let mut parts = vec![vec![[0f32; 2]; len]];
+    let mut files = Vec::new();
+    let mut add = |part: Vec<[f32; 2]>, to: &Option<PathBuf>| {
+        for (o, s) in parts[0].iter_mut().zip(&part) {
+            *o = [o[0] + s[0], o[1] + s[1]];
+        }
+        if let Some(to) = to {
+            parts.push(part);
+            files.push(to.clone());
+        }
+    };
+    for channel in &b.channels {
+        let mut x = vec![[0f32; 2]; len];
+        add_channel(&mut x, channel, env.as_deref(), from)?;
+        add(x, &channel.to);
+    }
+    if let Some(texture) = &b.texture {
+        let mut x = vec![[0f32; 2]; len];
+        add_loop(&mut x, texture, from)?;
+        add(x, &texture.to);
+    }
+
+    if !finish.dry {
+        share(&mut parts, |mix| saturate(mix, &b.saturation, from));
+        let mut frames: Vec<Vec<Frame>> = parts
+            .iter()
+            .map(|x| tone(&wow_flutter(x, from, settle..b.start + b.frames, &b.wow_flutter), b, settle))
+            .collect();
+        let (mix, rest) = frames.split_first_mut().unwrap();
+        compress(mix, rest, b, settle);
+        parts = frames.iter().map(|x| to_float(x)).collect();
+    }
+    let first = if finish.dry { from } else { settle };
+    for x in &mut parts {
+        x.drain(..b.start - first);
+        x.truncate(b.frames);
+        fades(x, b);
+        follow_volume(x, b);
+        x.iter_mut().flatten().for_each(|s| *s *= finish.gain as f32);
+    }
+    if !finish.dry {
+        share(&mut parts, |mix| mix.iter_mut().flatten().for_each(|s| *s = limit(*s)));
+    }
+    for (x, file) in parts[1..].iter().zip(files) {
+        let level = finish.level as f32;
+        wav::Floats::open(&file, b.total)?.write(b.start, x.iter().map(|f| f.map(|s| s * level)))?;
+    }
+    Ok(())
+}
+
+/// Have `shape`, which bends each sample of the mix by itself, act on the parts
+/// as the gain that it comes down to.
+fn share(parts: &mut [Vec<[f32; 2]>], shape: impl Fn(&mut [[f32; 2]])) {
+    let (mix, rest) = parts.split_first_mut().unwrap();
+    let before = mix.clone();
+    shape(mix);
+    for x in rest {
+        for ((f, was), is) in x.iter_mut().zip(&before).zip(mix.iter()) {
+            for c in 0..2 {
+                // in silence there is nothing to bend, only parts that cancel out
+                if was[c].abs() > 1e-9 {
+                    f[c] *= is[c] / was[c];
+                }
+            }
+        }
+    }
+}
+
+fn pump(from: usize, len: usize, b: &Block) -> Option<Vec<f32>> {
+    match b.pump.still() {
+        Some(depth) if depth <= 0.01 => None,
+        _ => Some(pump_envelope(from, len, b)),
+    }
+}
+
+fn add_channel(x: &mut [[f32; 2]], channel: &Channel, env: Option<&[f32]>, from: usize) -> Result<()> {
+    let mut gains = channel.gain.follow(from).map(|g| g as f32);
+    let env = env.filter(|_| channel.pumped);
+    let pieces = join(&channel.pieces, from, x.len(), 0)?;
+    for (i, (o, s)) in x.iter_mut().zip(pieces).enumerate() {
+        let gain = gains.next().unwrap();
+        let g = env.map_or(gain, |e| gain * e[i]);
+        o[0] += s[0] * g;
+        o[1] += s[1] * g;
+    }
+    Ok(())
+}
+
+fn follow_volume(out: &mut [[f32; 2]], b: &Block) {
     if b.volume.moves() {
         for (f, g) in out.iter_mut().zip(b.volume.follow(b.start)) {
             *f = f.map(|s| s * g as f32);
         }
     }
-    raw::write(&b.out, &out, Some(energy))
 }
 
 /// Writes the track's frames.
@@ -421,9 +535,9 @@ fn pump_envelope(from: usize, len: usize, b: &Block) -> Vec<f32> {
         .collect()
 }
 
-fn add_loop(x: &mut [[f32; 2]], path: &PathBuf, gain: &Curve, from: usize) -> Result<()> {
-    let file = raw::Raw::open(path)?;
-    let mut gains = gain.follow(from).map(|g| g as f32);
+fn add_loop(x: &mut [[f32; 2]], texture: &Texture, from: usize) -> Result<()> {
+    let file = raw::Raw::open(&texture.path)?;
+    let mut gains = texture.gain.follow(from).map(|g| g as f32);
     let mut done = 0;
     while done < x.len() {
         let at = (from + done) % file.frames;
@@ -488,6 +602,13 @@ fn wow_flutter(
 
 /// Highpass, equalizer, lowpass, glue reverb and compression.
 fn master(x: &[[f32; 2]], b: &Block, from: usize) -> Vec<[f32; 2]> {
+    let mut data = tone(x, b, from);
+    compress(&mut data, &mut [], b, from);
+    to_float(&data)
+}
+
+/// The part of it that treats a sum like each of its parts.
+fn tone(x: &[[f32; 2]], b: &Block, from: usize) -> Vec<Frame> {
     let mut data: Vec<Frame> = x.iter().map(|f| f.map(|s| (s as f64 * UNITY) as i32)).collect();
     for band in &b.eq {
         band.apply(&mut data, from);
@@ -506,12 +627,16 @@ fn master(x: &[[f32; 2]], b: &Block, from: usize) -> Vec<[f32; 2]> {
         room: 60.0,
         pre_delay_ms: 8.0,
     });
+    data
+}
+
+/// `along` gets the same gain as `data`.
+fn compress(data: &mut [Frame], along: &mut [Vec<Frame>], b: &Block, from: usize) {
     match b.compress.still() {
         Some(amount) if amount <= 0.001 => {}
-        Some(amount) => fx::compand(&mut data, 8.0 * amount, UNITY),
-        None => fx::moving_compand(&mut data, UNITY, from, |at| 8.0 * b.compress.at(at)),
+        Some(amount) => fx::compand(data, along, 8.0 * amount, UNITY),
+        None => fx::moving_compand(data, along, UNITY, from, |at| 8.0 * b.compress.at(at)),
     }
-    to_float(&data)
 }
 
 /// The cue's own fades, where the block touches them: in at the start, the

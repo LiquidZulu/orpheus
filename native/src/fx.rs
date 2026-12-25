@@ -359,23 +359,30 @@ const FLOOR_DB: f64 = -82.0;
 
 /// sox `compand 0.02,0.20 6:-70,-70,-25,-25,0,-drop`: one level follower for
 /// both channels, and gain reduction above the threshold with a soft knee.
-/// `unity` is the sample value that counts as 0 dB.
-pub fn compand(data: &mut [Frame], drop_db: f64, unity: f64) {
+/// `unity` is the sample value that counts as 0 dB. `along` gets the same gain.
+pub fn compand(data: &mut [Frame], along: &mut [Vec<Frame>], drop_db: f64, unity: f64) {
     if drop_db <= 0.0 {
         return; // a straight line: unity gain
     }
-    follow_level(data, Curve::new(drop_db), unity, 0, |_| None);
+    follow_level(data, along, Curve::new(drop_db), unity, 0, |_| None);
 }
 
 /// `compand` with a drop that changes as it goes.
-pub fn moving_compand(data: &mut [Frame], unity: f64, from: usize, drop_db: impl Fn(usize) -> f64) {
+pub fn moving_compand(
+    data: &mut [Frame],
+    along: &mut [Vec<Frame>],
+    unity: f64,
+    from: usize,
+    drop_db: impl Fn(usize) -> f64,
+) {
     let curve = |frame| Curve::new(drop_db(frame).max(1e-6));
-    follow_level(data, curve(from), unity, from, |frame| Some(curve(frame)));
+    follow_level(data, along, curve(from), unity, from, |frame| Some(curve(frame)));
 }
 
 /// `change` gives the curve for each step, or none to keep the one there is.
 fn follow_level(
     data: &mut [Frame],
+    along: &mut [Vec<Frame>],
     mut curve: Curve,
     unity: f64,
     from: usize,
@@ -388,12 +395,15 @@ fn follow_level(
         if let Some(next) = change(frame) {
             curve = next;
         }
-        for f in &mut data[at..at + n] {
+        for (i, f) in data[at..at + n].iter_mut().enumerate() {
             let peak = f[0].unsigned_abs().max(f[1].unsigned_abs()) as f64 / unity;
             let delta = peak - level;
             level += delta * if delta > 0.0 { attack } else { decay };
             let gain = curve.gain(level);
             *f = f.map(|s| (s as f64 * gain) as i32);
+            for other in &mut *along {
+                other[at + i] = other[at + i].map(|s| (s as f64 * gain) as i32);
+            }
         }
     }
 }
@@ -517,7 +527,7 @@ mod tests {
     #[test]
     fn compand_matches_sox() {
         let mut x = bursts();
-        compand(&mut x, 2.8, FULL_SCALE);
+        compand(&mut x, &mut [], 2.8, FULL_SCALE);
         assert_eq!(hash(&x), 0xfe1efe87345f5f54);
     }
 
@@ -526,7 +536,7 @@ mod tests {
         let mut x = bursts();
         filter(&mut x, Biquad::highpass(35.0), Some(Biquad::lowpass(9000.0)));
         reverb(&mut x, &glue());
-        compand(&mut x, 2.8, FULL_SCALE);
+        compand(&mut x, &mut [], 2.8, FULL_SCALE);
         assert_eq!(hash(&x), 0x57476e308e5658e2);
     }
 }

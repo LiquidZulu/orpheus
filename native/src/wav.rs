@@ -1,6 +1,7 @@
-//! 24-bit PCM WAV files, written a block at a time from any thread.
+//! WAV files, written a block at a time and in any order: 24-bit PCM from any
+//! thread, and 32-bit float from any process.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -42,6 +43,54 @@ impl Writer {
             b[3..].copy_from_slice(&to_24(r).to_le_bytes()[..3]);
         }
         self.file.write_all_at(&bytes, HEADER + (at * FRAME) as u64)?;
+        Ok(())
+    }
+}
+
+/// A stem: floats, since a part alone may be louder than full scale where others
+/// cancel it out, and whoever mixes it wants no rounding.
+pub struct Floats {
+    file: File,
+}
+
+impl Floats {
+    const HEADER: u64 = 58;
+    const FRAME: usize = 8;
+
+    /// Made if it isn't there. The header is the same whoever writes it.
+    pub fn open(path: &Path, frames: usize) -> Result<Floats> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = u32::try_from(frames * Self::FRAME).map_err(|_| "too long for a WAV file")?;
+        let mut h = Vec::with_capacity(Self::HEADER as usize);
+        h.extend(b"RIFF");
+        h.extend((Self::HEADER as u32 - 8 + data).to_le_bytes());
+        h.extend(b"WAVEfmt ");
+        h.extend(18u32.to_le_bytes());
+        h.extend(3u16.to_le_bytes()); // IEEE float
+        h.extend(2u16.to_le_bytes());
+        h.extend((SR as u32).to_le_bytes());
+        h.extend(((SR * Self::FRAME) as u32).to_le_bytes());
+        h.extend((Self::FRAME as u16).to_le_bytes());
+        h.extend(32u16.to_le_bytes());
+        h.extend(0u16.to_le_bytes());
+        h.extend(b"fact"); // wanted for anything but PCM
+        h.extend(4u32.to_le_bytes());
+        h.extend((frames as u32).to_le_bytes());
+        h.extend(b"data");
+        h.extend(data.to_le_bytes());
+        file.write_all_at(&h, 0)?;
+        Ok(Floats { file })
+    }
+
+    pub fn write(&self, at: usize, frames: impl ExactSizeIterator<Item = [f32; 2]>) -> Result<()> {
+        let mut bytes = Vec::with_capacity(frames.len() * Self::FRAME);
+        frames.flatten().for_each(|s| bytes.extend(s.to_le_bytes()));
+        self.file.write_all_at(&bytes, Self::HEADER + (at * Self::FRAME) as u64)?;
         Ok(())
     }
 }

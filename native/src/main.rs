@@ -6,6 +6,8 @@
 //!                     [ahead= [fx=<kind>;<setting>=<value>;... [key=<start>:<f32>]...]...]
 //!   orpheus-dsp block out=<block.f32> start= frames= end= total= bpm= [...] [eq=...]
 //!                     [channel=<gain>:<pumped> section=...]...
+//!   orpheus-dsp stems gain= level= dry=<0|1> [as block, without out=]
+//!                     [channel=... [to=<part.wav>] section=...]... [texture=... [to=<wav>]]
 //!   orpheus-dsp export out=<cue.wav> gain= level= in=<block.f32>...
 //!   orpheus-dsp profile fx=...
 //!
@@ -27,7 +29,7 @@ mod wav;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use block::{Band, Block, Channel, Strip, Track};
+use block::{Band, Block, Channel, Finish, Strip, Texture, Track};
 use curve::Curve;
 use effects::Effect;
 use fx::Shape;
@@ -65,7 +67,25 @@ fn run(args: &[String]) -> Result<()> {
             _ => Err("levels: expected section=... peak=...".into()),
         },
         [cmd, options @ ..] if cmd == "track" => block::track(&track_options(options)?),
-        [cmd, options @ ..] if cmd == "block" => block::run(&block_options(options)?),
+        [cmd, options @ ..] if cmd == "block" => {
+            let b = block_options(options)?;
+            if b.out.as_os_str().is_empty() {
+                return Err("block: out is required".into());
+            }
+            block::run(&b)
+        }
+        [cmd, gain, level, dry, options @ ..] if cmd == "stems" => {
+            let first = [gain.clone(), level.clone(), dry.clone()];
+            let [("gain", gain), ("level", level), ("dry", dry)] = pairs(&first)?[..] else {
+                return Err("stems: expected gain=... level=... dry=... first".into());
+            };
+            let finish = Finish {
+                gain: number("gain", gain)?,
+                level: number("level", level)?,
+                dry: dry == "1",
+            };
+            block::stems(&block_options(options)?, &finish)
+        }
         [cmd, options @ ..] if cmd == "export" => {
             let (mut out, mut blocks) = (PathBuf::new(), Vec::new());
             let (mut gain, mut level) = (1.0, 1.0);
@@ -87,7 +107,7 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => {
-            Err("usage: orpheus-dsp levels|track|block|export ... (see native/src/main.rs)".into())
+            Err("usage: orpheus-dsp levels|track|block|stems|export ... (see native/src/main.rs)".into())
         }
     }
 }
@@ -188,7 +208,7 @@ fn track_options(args: &[String]) -> Result<Track> {
 
 fn channel(value: &str) -> Result<Channel> {
     let (gain, pumped) = value.split_once(':').ok_or("channel: expected gain:pumped")?;
-    Ok(Channel { gain: curve("channel", gain)?, pumped: pumped == "1", pieces: Vec::new() })
+    Ok(Channel { gain: curve("channel", gain)?, pumped: pumped == "1", pieces: Vec::new(), to: None })
 }
 
 fn block_options(args: &[String]) -> Result<Block> {
@@ -230,7 +250,15 @@ fn block_options(args: &[String]) -> Result<Block> {
             }
             "texture" => {
                 let (gain, path) = value.split_once(':').ok_or("texture: expected gain:path")?;
-                b.texture = Some((path.into(), curve(key, gain)?));
+                b.texture = Some(Texture { path: path.into(), gain: curve(key, gain)?, to: None });
+            }
+            "to" => {
+                let to = match (&mut b.texture, b.channels.last_mut()) {
+                    (Some(texture), _) => &mut texture.to,
+                    (None, Some(channel)) => &mut channel.to,
+                    _ => return Err("to: must follow a channel or the texture".into()),
+                };
+                *to = Some(value.into());
             }
             "bpm" => b.bpm = number(key, value)?,
             "beats" => b.beats = Some(curve(key, value)?),
@@ -250,8 +278,8 @@ fn block_options(args: &[String]) -> Result<Block> {
             }
         }
     }
-    if b.out.as_os_str().is_empty() || b.frames == 0 || b.total <= b.end || b.bpm <= 0.0 {
-        return Err("block: out, frames, end, total and bpm are required".into());
+    if b.frames == 0 || b.total <= b.end || b.bpm <= 0.0 {
+        return Err("block: frames, end, total and bpm are required".into());
     }
     Ok(b)
 }
