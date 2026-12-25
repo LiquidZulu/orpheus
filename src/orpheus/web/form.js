@@ -61,11 +61,23 @@ const form = {
       else into[at.name] = value;
     }
     if (list) rest.sections = list.map(tidy);
+    // a tempo asked for is one to have
+    if (store.rest("tempo.bpm") && !("tempo.bpm" in rest)
+      && ["tempo.min", "tempo.max", "energy_curve"].some((k) => k in rest)) rest["tempo.bpm"] = null;
+    if (list) return rest;
     // another form is about its sections, not about those there were
-    else if ("energy_curve" in rest && !("sections" in rest)) rest.sections = [];
+    if ("energy_curve" in rest && !("sections" in rest)) rest.sections = [];
     // where they are now is where they were put
     else if (rest["toggles.exact_sections"] === true && desk.sections.length) rest.sections = this.shared(desk.sections, true);
     return rest;
+  },
+
+  /* Whether the song has been rippled, and has not been given another length since: then
+   * its tempo and the bars of every section stay (composer/clock.py). */
+  get held() {
+    const [bpm, list] = [store.rest("tempo.bpm"), this.entries()];
+    return !!bpm && !this.exact && list.every((s) => s.bars)
+      && Math.abs(sum(list, "bars") * 240 / bpm - store.rest("duration")) < 0.05;
   },
 
   /* ------------------------------------------------------------- edges */
@@ -113,20 +125,24 @@ const form = {
 
   /* Sections as on the timeline, for the doc: by their seconds, or their bars. One
    * that is new has its entry in `made`. */
-  shared(list, exact, entries = this.entries()) {
+  shared(list, exact, entries = this.entries(), held = this.held) {
     const by = exact ? "length" : "bars";
-    return list.map((s) => tidy({ ...(s.made || entries[s.index]), share: +(s[by] / sum(list, by)).toFixed(6) }));
+    return list.map((s) => tidy({ ...(s.made || entries[s.index]), share: +(s[by] / sum(list, by)).toFixed(9),
+                                  bars: held && !exact ? s.bars : undefined }));
   },
 
   /* Have the song made of these. Automation that is drawn goes with the music. */
-  apply(list, entries) {
-    const sections = this.shared(list, this.exact, entries);
-    const values = { sections };
+  apply(list, entries, ripple = null) {
+    const sections = this.shared(list, this.exact, entries, this.held || !!ripple);
+    const values = { sections, ...ripple };
     const there = new Map(list.filter((s) => !s.made).map((s) => [s.index, s]));
     if (there.size === desk.sections.length && automation.lanes.some((l) => l.points.length)) {
       const along = (t) => {
         const was = desk.sections.findLast((s) => t > s.start - 0.005); // one at an edge is the later one's
         const is = was && there.get(was.index);
+        const [end, over] = [borderAfter(desk.sections), t - borderAfter(desk.sections)];
+        // what is trimmed goes, and the rest is as it was
+        if (ripple) return !is ? t : +(t > end + 0.005 ? borderAfter(list) + over : is.start + Math.min(Math.max(0, t - was.start), is.length)).toFixed(3);
         return is && t <= was.start + was.length ? +(is.start + Math.max(0, t - was.start) / was.length * is.length).toFixed(3) : t;
       };
       values.automation = automation.lanes.map((l) => (l.knob.startsWith("tempo.") ? l
@@ -138,12 +154,68 @@ const form = {
     this.show();
   },
 
+  /* ------------------------------------------------------------- ripples
+   * One section gets longer or shorter by whole bars, and all after it move along as
+   * they are: the song's length follows, and its tempo stays. */
+  rippled(k, seconds) {
+    const list = desk.sections.map((s) => ({ ...s }));
+    const s = list[k];
+    const bar = 240 / desk.steady;
+    const by = this.exact ? Math.max(1, SNAPS[this.snap] / 4) : 1;
+    const total = borderAfter(list);
+    const wanted = Math.round((seconds - s.start - s.length) / bar / by) * by;
+    // as short as a bar, and a song of 10 s to 10 minutes
+    const least = Math.max(1 - s.bars, Math.ceil((0.5 * bar - s.length) / bar), Math.ceil((10 - total) / bar));
+    const most = Math.floor((600 - total) / bar);
+    const n = least > most ? 0 : clamp(wanted, least, most);
+    s.bars += n;
+    s.length += n * bar;
+    for (const o of list.slice(k + 1)) {
+      o.start += n * bar;
+      o.bar += n;
+    }
+    return list;
+  },
+
+  /* `list` from there: with what it was written for, should trims be plain ones. */
+  ripple(list, entries = this.entries(), more = {}) {
+    if (automation.lanes.some((l) => !l.muted && l.knob.startsWith("tempo."))) {
+      return setStatus("the tempo is automated, so the rest cannot stay as it is: mute that to ripple", "err");
+    }
+    const now = new Map(desk.sections.map((s) => [s.index, s.bars]));
+    const written = entries.map((e, i) => {
+      const s = list.find((o) => o.index === i);
+      const most = Math.max(e.written || 0, now.get(i) || 0);
+      return tidy({ ...e, written: s && most > s.bars ? most : undefined });
+    });
+    this.apply(list, written, { duration: +borderAfter(list).toFixed(3), "tempo.bpm": desk.steady, ...more });
+  },
+
+  /* Without a section, and without a gap. */
+  rippleRemove(i) {
+    const gone = desk.sections.find((s) => s.index === i);
+    if (!gone || desk.sections.length < 2) return;
+    const list = desk.sections.filter((s) => s !== gone).map((s) => (s.start < gone.start ? { ...s }
+      : { ...s, start: s.start - gone.length, bar: s.bar - gone.bars }));
+    if (borderAfter(list) < 10) return setStatus("the song would be too short");
+    // its automation goes with it
+    const [from, to] = [gone.start - 0.005, gone.start + gone.length - 0.005];
+    const lanes = automation.lanes.map((l) => {
+      const points = l.points.filter((p) => p.at < from || p.at >= to)
+        .map((p) => (p.at < from ? p : { ...p, at: +(p.at - gone.length).toFixed(3) }));
+      return points.length ? { ...l, points } : l;
+    });
+    this.ripple(list, identified(this.entries()), lanes.length ? { automation: lanes } : {});
+  },
+
   /* --------------------------------------------------------- one section */
   /* The one before gets its time, or for the first the one after. */
   remove(i) {
     const list = this.entries().map((s) => ({ ...s }));
     if (list.length < 2) return;
-    list[i ? i - 1 : 1].share += list[i].share;
+    const to = list[i ? i - 1 : 1];
+    to.share += list[i].share;
+    if (to.bars) to.bars += list[i].bars || 0;
     store.set("sections", identified(list).toSpliced(i, 1).map(tidy));
   },
 
@@ -211,7 +283,8 @@ const form = {
       { label: "insert one before it…", run: () => this.insertMenu(x, y, k) },
       { label: "insert one after it…", run: () => this.insertMenu(x, y, k + 1) },
       { label: "split here", run: () => this.split(i, seconds) },
-      ...(this.entries().length > 1 ? [{ label: "remove", run: () => this.remove(i) }] : []),
+      ...(this.entries().length > 1 ? [{ label: "remove", run: () => this.remove(i) },
+        { label: "remove, and close the gap", run: () => this.rippleRemove(i) }] : []),
       ...(store.rest("sections")?.length ? [{ label: `all back to the form “${store.rest("energy_curve").replaceAll("_", " ")}”`, run: () => store.set("sections", []) }] : [])];
   },
 
@@ -222,7 +295,7 @@ const form = {
     const kept = localStorage.getItem("snap");
     if (Object.hasOwn(SNAPS, kept)) this.snap = kept;
     this.snaps = el("select", { id: "snap", "aria-label": "Snap edges to", hidden: true,
-      title: "what a section's edge goes to when you drag it (Shift: anywhere)" },
+      title: "what a section's edge goes to when you drag it (Ctrl: anywhere)" },
       ...Object.keys(SNAPS).map((value) => el("option", { value, textContent: SNAPS[value] ? `snap: ${value}` : value })));
     this.snaps.value = this.snap;
     this.snaps.addEventListener("change", () => {
@@ -244,7 +317,7 @@ const form = {
    * one keeps its focus. */
   show() {
     const { sections } = this;
-    if (this.box.childElementCount !== Math.max(0, 2 * sections.length - 1)) {
+    if (this.box.childElementCount !== 2 * sections.length) {
       this.names = sections.map((_, k) => {
         const name = el("button", { className: "section-name" });
         name.addEventListener("pointerdown", (e) => e.stopPropagation()); // no seeking
@@ -254,7 +327,8 @@ const form = {
         });
         return name;
       });
-      this.edges = sections.slice(1).map((_, k) => this.edge(k + 1));
+      // the last one is the song's end
+      this.edges = sections.map((_, k) => this.edge(k + 1));
       this.box.replaceChildren(...this.names, ...this.edges);
     }
     this.snaps.hidden = !this.exact; // else it is always whole phrases
@@ -269,18 +343,21 @@ const form = {
       name.style.left = x(s.start);
       name.style.maxWidth = `calc(${x(s.length)} - 6px)`;
       name.setAttribute("aria-expanded", desk.selected === `section:${s.index}`);
-      if (!k) return;
-      const edge = this.edges[k - 1];
-      edge.style.left = x(s.start);
-      edge.setAttribute("aria-label", `Between ${sections[k - 1].name} and ${s.name}`);
-      edge.setAttribute("aria-valuenow", Math.round(s.start));
-      edge.setAttribute("aria-valuetext", clock(s.start, 1));
+      const [edge, end, next] = [this.edges[k], s.start + s.length, sections[k + 1]];
+      edge.style.left = x(end);
+      edge.setAttribute("aria-label", next ? `Between ${s.name} and ${next.name}` : "End of the song");
+      edge.setAttribute("aria-valuenow", Math.round(end));
+      edge.setAttribute("aria-valuetext", clock(end, 1));
     });
   },
 
   edge(k) {
     const edge = el("div", { className: "edge", role: "slider", tabIndex: 0, "aria-valuemin": 0,
-      title: "drag to give one of these sections more of the song, and the other less; right-click to insert one" });
+      title: k === desk.sections.length ? "drag to make the last section, and the song, longer or shorter"
+        : "drag to give one of these sections more of the song, and the other less; with Shift, to ripple: only the one before "
+          + "changes, and all after it move along. Right-click to insert one" });
+    const atEnd = () => k === desk.sections.length;
+    const place = (list) => (list[k] ? list[k].start : borderAfter(list));
     edge.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -297,13 +374,17 @@ const form = {
     const drop = (keep) => {
       if (!held) return;
       const { preview } = this;
+      const { ripple } = held;
       held = null;
       dragging = false;
       bubbleAt(0, 0, "");
       $("#bubble").hidden = true;
       window.removeEventListener("keydown", onkey, true);
       this.preview = null;
-      if (keep && preview && Math.abs(preview[k].start - desk.sections[k].start) > 1e-3) this.apply(preview);
+      if (keep && preview && Math.abs(place(preview) - place(desk.sections)) > 1e-3) {
+        if (ripple) this.ripple(preview);
+        else this.apply(preview);
+      }
       show(null);
     };
     const onkey = (e) => { if (e.key === "Escape") { e.stopPropagation(); drop(false); } };
@@ -311,14 +392,23 @@ const form = {
       e.stopPropagation();
       if (e.button || dragging || !desk.duration) return;
       edge.setPointerCapture(e.pointerId);
-      held = { off: e.clientX - this.box.getBoundingClientRect().left - desk.sections[k].start / desk.duration * this.box.clientWidth };
+      held = { off: e.clientX - this.box.getBoundingClientRect().left - place(desk.sections) / desk.duration * this.box.clientWidth };
       dragging = true;
       window.addEventListener("keydown", onkey, true);
     });
     edge.addEventListener("pointermove", (e) => {
       if (!held) return;
       const { left, top, width, bottom } = this.box.getBoundingClientRect();
-      const list = this.moved(k, (e.clientX - held.off - left) / width * desk.duration, e.shiftKey);
+      const at = (e.clientX - held.off - left) / width * desk.duration;
+      held.ripple = e.shiftKey || atEnd();
+      if (held.ripple) {
+        const list = this.rippled(k - 1, at);
+        show(list);
+        const [now, was] = [list[k - 1], desk.sections[k - 1]];
+        return bubbleAt(left + place(list) / desk.duration * width, top - 6, `${now.name} ${was.bars} → ${now.bars} bars  |  song ${
+          clock(borderAfter(desk.sections))} → ${clock(borderAfter(list))}`, bottom + 6);
+      }
+      const list = this.moved(k, at, e.ctrlKey || e.metaKey);
       if (!list) return bubbleAt(e.clientX, top - 6, this.exact && SNAPS[this.snap] ? `no room at this snap (${this.snap})` : "no room: both are as short as they get", bottom + 6);
       show(list);
       const long = (s) => `${s.name} ${clock(s.length, this.exact ? 1 : 0)}`;
@@ -332,6 +422,12 @@ const form = {
       if (!way) return;
       e.preventDefault();
       e.stopPropagation(); // the timeline would seek
+      if (e.shiftKey || atEnd()) {
+        const step = (this.exact ? Math.max(1, SNAPS[this.snap] / 4) : 1) * 240 / desk.steady;
+        const list = this.rippled(k - 1, place(desk.sections) + way * step);
+        if (Math.abs(place(list) - place(desk.sections)) > 1e-3) this.ripple(list);
+        return;
+      }
       const { start, bar } = desk.sections[k];
       const by = SNAPS[this.snap];
       const list = this.moved(k, !this.exact ? desk.secondsAt(4 * (bar + way * PHRASE))
@@ -365,7 +461,7 @@ const form = {
     const like = button("same mood as the song", () => store.reset(MOODS.map((m) => `sections.${i}.${m}`)));
     const gone = button("remove", () => this.remove(i));
     const nodes = [
-      el("h1", {}, title, el("span", { className: "hint", textContent: "drag its edges on the timeline to make it longer or shorter" })),
+      el("h1", {}, title, el("span", { className: "hint", textContent: "drag its edges on the timeline to make it longer or shorter; with Shift, all after it move along" })),
       el("div", { className: "tools" }, el("label", {}, "type ", kind), naming, like,
         button("split in two", () => { const s = desk.sections.find((o) => o.index === i); if (s) this.split(i, s.start + s.length / 2); }), gone),
       el("div", { className: "group" }, el("div", { className: "rows" }, buildControl({
@@ -509,6 +605,8 @@ const ROLES = { pad: "long chords", chords: "chords", bass: "bass line", arp: "a
 const ROLE_OF = { Bass: "bass", "Synth pad": "pad", Strings: "pad", "Choir & voice": "pad",
   "Piano & keys": "chords", Guitar: "chords", "Organ & accordion": "chords" };
 const PHRASE = 4; // bars (composer/clock.py)
+/* Where the last of some sections ends. */
+const borderAfter = (list) => list.at(-1).start + list.at(-1).length;
 const sum = (list, name) => list.reduce((a, s) => a + s[name], 0);
 
 /* An entry with its settings in the order the server has them. */
@@ -518,7 +616,7 @@ function tidy(entry) {
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => ENTRY_KEYS.indexOf(a) - ENTRY_KEYS.indexOf(b)));
 }
-const ENTRY_KEYS = ["type", "name", "share", "level", ...MOODS, "id", "parts"];
+const ENTRY_KEYS = ["type", "name", "share", "bars", "written", "level", ...MOODS, "id", "parts"];
 
 /* Entries with what their music goes by written down, so that they keep it when others
  * come or go (schema.section_ids). */

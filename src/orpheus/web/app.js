@@ -102,7 +102,7 @@ async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
   const data = await api(`/api/resolve?video=${encodeURIComponent(video)}&cue=${encodeURIComponent(cue)}`);
   if (state.video !== video || state.cue !== cue) return; // picked another meanwhile
   state.docSpec = data.spec;
-  store.base = { automation: data.spec.automation, sections: data.spec.sections };
+  store.base = { automation: data.spec.automation, sections: data.spec.sections, "tempo.bpm": data.spec.tempo.bpm };
   form.own = data.made_of;
   automation.point = null;
   if (!again) {
@@ -242,7 +242,7 @@ async function showTake(take, song) {
     if (state.take !== take.take) return;
     const { barTimes } = desk;
     const beat = 60 / (desk.bpm || take.bpm);
-    desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm, barTimes: take.bar_times });
+    desk.setSong({ notes, sections, duration: take.frames / take.sample_rate, bpm: take.bpm, steady: take.steady_bpm, barTimes: take.bar_times });
     const { loop } = desk; // other bars at another tempo
     if (loop?.bars && !same(barTimes, take.bar_times)) setLoop(desk.stretch(...middle(loop, beat), true));
     else desk.showLoop(loop);
@@ -274,6 +274,7 @@ function describeChange([path, value]) {
   if (path.endsWith(".look")) return "";
   if (rest === "role") return value ? `+ ${part}` : `without ${part}`;
   if (part && `parts.${part}.role` in store.overrides && ["instrument", "aux_patch", "enabled"].includes(rest)) return "";
+  if (path === "tempo.bpm") return "";
   if (path === "sections") return value.length
     ? `sections ${value.map((s) => Math.round(100 * s.share / sum(value, "share"))).join("/")}%` : "the form's sections";
   if (path.startsWith("toggles.")) return `${rest.replaceAll("_", " ")} ${value ? "on" : "off"}`;

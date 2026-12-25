@@ -277,8 +277,8 @@ const desk = {
   },
 
   /* ------------------------------------------------------------- notes */
-  setSong({ notes, sections, duration, bpm, barTimes }) {
-    Object.assign(this, { notes, sections, duration, bpm, barTimes });
+  setSong({ notes, sections, duration, bpm, steady, barTimes }) {
+    Object.assign(this, { notes, sections, duration, bpm, steady, barTimes });
     form.show();
     if (/^section:/.test(this.selected)) this.showEditor(); // its name and times
     this.drawLanes();
