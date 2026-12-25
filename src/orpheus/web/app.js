@@ -14,6 +14,7 @@ const state = {
   asking: false,   // a render request is out ...
   askAgain: false, // ... and there should be another after it
   pendingTimer: null,
+  dryStems: false, // download stems without the master effects
 };
 
 const MACROS = new Set(["energy", "tension", "brightness", "duration", "seed"]);
@@ -326,11 +327,44 @@ function showPlayer() {
   link.hidden = !deck.done;
   link.textContent = deck.info.solo.length ? "download this part" : "download WAV";
   link.href = `/api/wav?take=${deck.info.take}`;
+  $("#stems-btn").hidden = !deck.done || !deck.info.parts.length;
   if (deck.done && state.renderStart) {
     setStatus(`done in ${((performance.now() - state.renderStart) / 1000).toFixed(1)}s`);
     state.renderStart = null;
   }
   drawTimeline();
+}
+
+/* The parts of the song in files of their own (exports.py). They always come from
+ * the whole song, also while one part is soloed. */
+function stemsMenu() {
+  const { take, parts } = player.shown.info;
+  const { left, bottom } = $("#stems-btn").getBoundingClientRect();
+  const kind = (label, dry) => ({
+    label, checked: state.dryStems === dry,
+    run: () => { state.dryStems = dry; stemsMenu(); },
+  });
+  openMenu(left, bottom + 4, "stems, as 32-bit WAV", [
+    kind("as in the song", false),
+    kind("without the master effects", true),
+    { label: "download all (zip)", run: () => downloadStems(take, null) },
+    ...parts.map((name) => ({ label: `download ${name}`, run: () => downloadStems(take, [name]) })),
+  ]);
+}
+
+async function downloadStems(take, parts) {
+  const button = $("#stems-btn");
+  button.disabled = true;
+  button.textContent = "making stems…";
+  try {
+    const { file } = await api("/api/stems", { take, parts, dry: state.dryStems });
+    el("a", { href: `/api/stems?file=${file}`, download: "" }).click();
+  } catch (e) {
+    setStatus("error: " + e.message, "err");
+  } finally {
+    button.disabled = false;
+    button.textContent = "stems…";
+  }
 }
 
 const TIMELINE = { empty: "#1c2330", partial: "#3b4a5c", ready: "#3f7f73" };
@@ -422,6 +456,7 @@ function setUpPlayer() {
   desk.onloop = setLoop;
   $("#unloop").addEventListener("click", () => setLoop(null));
   desk.onsolo = () => render();
+  $("#stems-btn").addEventListener("click", stemsMenu);
   const timeline = $("#timeline");
   desk.makeScrubber(timeline);
   timeline.addEventListener("keydown", (e) => {
