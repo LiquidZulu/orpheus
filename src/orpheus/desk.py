@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import backends, effects, gm, paths, schema, synth
-from .composer import drums, grid
+from .composer import drums, grid, parts
 
 
 def _slider(path: str, label: str, lo: float, hi: float, step: float,
@@ -117,12 +117,10 @@ TOGGLES = [
 # part -> how it plays: its own controls, before those every part has
 _PLAYING = {
     "pad": lambda p: [],
-    "chords": lambda p: [_select(f"{p}.pattern", "Pattern", [
-        "sustained", "stabs", "pulse", "arpeggio", "strum"])],
-    "bass": lambda p: [_select(f"{p}.pattern", "Pattern", [
-        "root", "root_fifth", "pulse", "walk", "arp"])],
+    "chords": lambda p: [_select(f"{p}.pattern", "Pattern", parts.PATTERNS["chords"])],
+    "bass": lambda p: [_select(f"{p}.pattern", "Pattern", parts.PATTERNS["bass"])],
     "arp": lambda p: [
-        _select(f"{p}.pattern", "Pattern", ["up", "down", "updown", "pedal", "skip", "random"]),
+        _select(f"{p}.pattern", "Pattern", parts.PATTERNS["arp"]),
         _select(f"{p}.rate", "Rate", ["8th", "16th"]),
         _slider(f"{p}.variation", "Variation", 0, 1, 0.05)],
     "melody": lambda p: [
@@ -227,6 +225,10 @@ def _sections(spec: dict) -> dict[str, dict]:
                 *(_slider(f"{base}.{mood}", f"Its own {mood}", 0, 1, 0.01, optional=True,
                           unit="null: the song's", **still) for mood in schema.MOODS)):
             out[control["path"]] = control
+        out[f"{base}.parts"] = {
+            "path": f"{base}.parts", "type": "section_parts", "optional": True,
+            "label": 'What is different here, by part: {"melody": {"instrument": "flute", "octave": 6}, '
+                     '"drums": {"enabled": false}}. Takes ' + ", ".join(schema.SECTION_PART)}
     return out
 
 

@@ -9,6 +9,11 @@ from .. import rng, theory
 from ..midi import Note
 
 BEATS_PER_BAR = 4
+PATTERNS = {
+    "chords": ["sustained", "stabs", "pulse", "arpeggio", "strum"],
+    "bass": ["root", "root_fifth", "pulse", "walk", "arp"],
+    "arp": ["up", "down", "updown", "pedal", "skip", "random"],
+}
 
 
 @dataclass
@@ -27,6 +32,11 @@ class Ctx:
     mood_at: Callable  # (energy, tension or brightness; bar)
     section_at: Callable
 
+    def choice(self, pname: str, key: str, bar: int, default: str) -> str:
+        """The same for one that is no number."""
+        own = self.section_at(bar).part(pname, key)
+        return str(own if own is not None else self.spec["parts"][pname].get(key, default))
+
     def local(self, bar: int) -> int:
         """The same bar, counted from the start of its section."""
         return bar - self.section_at(bar).start_bar
@@ -36,7 +46,9 @@ class Ctx:
         return rng.stream(*self.base_labels, *labels, self.section_at(bar).key, self.local(bar))
 
     def part(self, pname: str, key: str, bar: float, default: float) -> float:
-        """Where a part's setting is by a bar."""
+        """Where a part's setting is by a bar: the section's own, or the song's."""
+        if (own := self.section_at(int(bar)).part(pname, key)) is not None:
+            return float(own)
         rest = float(self.spec["parts"][pname].get(key, default))
         return self.at(f"parts.{pname}.{key}", bar, rest)
 
@@ -45,7 +57,11 @@ class Ctx:
 
 
 def _active(ctx: Ctx, pname: str, bar: int) -> bool:
-    return ctx.energy_at(bar) >= ctx.part(pname, "activation", bar, 0.0)
+    own = ctx.section_at(bar).part(pname, "enabled")
+    if own is not None:
+        return bool(own)
+    return bool(ctx.spec["parts"][pname].get("enabled")) and (
+        ctx.energy_at(bar) >= ctx.part(pname, "activation", bar, 0.0))
 
 
 def _vel(ctx: Ctx, pname: str, bar: int) -> int:
@@ -78,8 +94,6 @@ def gen_pad(ctx: Ctx) -> list[Note]:
 
 
 def gen_chords(ctx: Ctx) -> list[Note]:
-    part = ctx.spec["parts"]["chords"]
-    pattern = str(part.get("pattern", "sustained"))
     voicing = str(ctx.spec["harmony"].get("voicing", "close"))
     notes: list[Note] = []
     prev: list[int] | None = None
@@ -92,6 +106,7 @@ def gen_chords(ctx: Ctx) -> list[Note]:
             continue
         if ctx.local(start_bar) == 0:
             prev = None
+        pattern = ctx.choice("chords", "pattern", start_bar, "sustained")
         octave = ctx.whole("chords", "octave", start_bar, 4)
         voiced = theory.voice_chord(chord, octave, voicing, prev)
         prev = voiced
@@ -139,8 +154,6 @@ def gen_chords(ctx: Ctx) -> list[Note]:
 
 
 def gen_bass(ctx: Ctx) -> list[Note]:
-    part = ctx.spec["parts"]["bass"]
-    pattern = str(part.get("pattern", "root"))
     notes: list[Note] = []
 
     def root_pitch(chord: theory.Chord, bar: int) -> int:
@@ -153,6 +166,7 @@ def gen_bass(ctx: Ctx) -> list[Note]:
             continue
         nxt = (ctx.timeline[idx + 1][1]
                if idx + 1 < len(ctx.timeline) else chord)
+        pattern = ctx.choice("bass", "pattern", start_bar, "root")
         root = root_pitch(chord, start_bar)
         scale = theory.scale_pitches(ctx.root_pc, ctx.mode_at(start_bar), 24, 60)
         fifth = root + (chord.intervals[2] if len(chord.intervals) > 2 else 7)
@@ -241,7 +255,7 @@ def gen_arp(ctx: Ctx) -> list[Note]:
         sections (e.g. the two peaks) share a look, like a chorus."""
         if variation <= 0:
             return pattern, 0, None
-        k = (sec.name, sec.letter)
+        k = (sec.name, sec.material)
         if (*k, variation) not in looks:
             rs = rng.stream(*ctx.base_labels, "arp", "look", *k)
             pat = pattern if rs.random() >= variation else rs.choice(_ARP_PATTERNS)
@@ -263,6 +277,8 @@ def gen_arp(ctx: Ctx) -> list[Note]:
         streams = {b: ctx.stream(b, "arp") for b in range(start_bar, end_bar)}
         variation = ctx.part("arp", "variation", start_bar, 0.0)
         pat, shift, gate = look(sec, variation)
+        if own := sec.part("arp", "pattern"):  # asked for, so no other
+            pat, shift = own, 0
         octave, span = (ctx.whole("arp", k, start_bar, d) for k, d in (("octave", 5), ("span", 12)))
         base = 12 * (octave + 1) + chord.root_pc + shift
         pool = sorted({base + i + o for i in chord.intervals[:4]

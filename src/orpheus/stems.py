@@ -286,8 +286,8 @@ class Track:
         """`stems`: all of the song's by name, for the effects that listen to
         another one. They hear it dry, or two could wait for each other."""
         self.source = stem
-        self.name = stem.stem.name
-        path = f"parts.{self.name}"
+        self.name, self.part = stem.stem.name, stem.stem.part
+        path = f"parts.{self.part}"
         reverb = self._reverb = curves.get(f"{path}.reverb", stem.stem.reverb)
         self._frames = frames
         self._size = piece_s * SR

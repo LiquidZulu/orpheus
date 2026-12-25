@@ -147,6 +147,12 @@ closely can have its own instead, in its `overrides`:
   Edges go to the nearest whole 4 bars (8 to 15 s, depending on tempo), so don't plan
   sections shorter than that.
 - `energy`, `tension`, `brightness` (0..1): a mood of its own. Left out, it follows the cue's.
+- `parts`: what is different about a part here, such as
+  `{"melody": {"instrument": "flute", "octave": 6}, "drums": {"enabled": false}}`. It takes
+  `enabled` (true: plays whatever the energy; false: silent), `instrument` or `aux_patch`,
+  `gain`, `octave`, `pattern` (chords, bass, arp) and `style` (drums). What isn't there is as
+  in the song. A part that is off in the song can play in one section this way.
+- `id`: the studio writes these. A section's music goes by it, so leave them as they are.
 
 Sections win over `energy_curve`. Leave them out unless the script asks for them.
 

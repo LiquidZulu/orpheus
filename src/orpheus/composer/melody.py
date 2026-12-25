@@ -108,7 +108,7 @@ def gen_melody(ctx: Ctx) -> list[Note]:
     first_bars = {"A": 0}
 
     def motif_for(bar: int, how: How):
-        letter = ctx.section_at(bar).letter
+        letter = ctx.section_at(bar).material
         start = first_bars.setdefault(letter, bar)
         if (letter, how) not in motifs:
             own = () if letter == "A" else ("motif", letter)
@@ -119,17 +119,16 @@ def gen_melody(ctx: Ctx) -> list[Note]:
 
     notes: list[Note] = []
     bar = 0
-    first_active = True
     while bar < ctx.bars - 1:  # leave the final bar for the resolution note
         how = _how(ctx, bar)
         section = ctx.section_at(bar)
         slot_bars = min(how.bars, ctx.bars - 1 - bar, section.start_bar + section.bars - bar)
         r = ctx.stream(bar, "melody")
-        if not _active(ctx, "melody", bar) or (
-                not first_active and r.random() < ctx.part("melody", "rest", bar, 0.3)):
+        # a section begins with its tune, whatever came before
+        rests = r.random() < ctx.part("melody", "rest", bar, 0.3)
+        if not _active(ctx, "melody", bar) or (rests and ctx.local(bar) > 0):
             bar += slot_bars
             continue
-        first_active = False
 
         variation = ctx.part("melody", "variation", bar, 0.4)
         this_rhythm, base_pitches = motif_for(bar, how)
@@ -162,7 +161,7 @@ def gen_melody(ctx: Ctx) -> list[Note]:
         bar += slot_bars
 
     # resolution: a long tonic (or fifth) note over the final bar
-    if notes and _active(ctx, "melody", max(0, ctx.bars - 4)):
+    if notes and _active(ctx, "melody", max(0, ctx.bars - 4)) and _active(ctx, "melody", ctx.bars - 1):
         end = _how(ctx, ctx.bars - 1)
         scale = theory.scale_pitches(ctx.root_pc, end.mode, end.lo, end.hi)
         tonic_pool = [p for p in scale if p % 12 in

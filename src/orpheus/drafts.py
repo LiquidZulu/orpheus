@@ -237,7 +237,12 @@ class Edit:
         """An equalizer or a chain with other entries: old ones by their number,
         and new ones. Automation goes along with its entry, or goes with it."""
         old = self.value(path)
-        entries = _checked(self.setting(path), [old[e] if isinstance(e, int) else e for e in order])
+        entries = [old[e] if isinstance(e, int) else e for e in order]
+        if path == "sections":  # each keeps its music
+            ids = schema.identified(old)
+            entries = schema.identified([ids[e] if isinstance(e, int) else {"type": "body", "id": None, **e}
+                                         for e in order])
+        entries = _checked(self.setting(path), entries)
         lanes = []
         for lane in self.lanes:
             where = re.fullmatch(re.escape(path) + r"\.(\d+)\.(\w+)", lane["knob"])
@@ -276,7 +281,7 @@ class Edit:
         if inside := re.fullmatch(r"(.+\.(?:chain|eq)|sections)\.(\d+)\.(\w+)", path):
             entries = copy.deepcopy(self.value(inside[1]))
             entries[int(inside[2])][inside[3]] = value
-            if value is None:
+            if value is None and inside[1] == "sections":
                 del entries[int(inside[2])][inside[3]]
             path, value = inside[1], entries
         # its form's sections are not in the doc
@@ -349,6 +354,8 @@ def _checked(setting: dict, value: object, duration: float = 0) -> object:
         return str(value)
     if kind == "sections":
         value = schema._sections(value, warnings)
+    elif kind == "section_parts":
+        value = schema.section_parts(value, path, warnings) or None
     elif kind == "eq":
         value = schema._eq(value, path, warnings)
     elif kind == "chain":

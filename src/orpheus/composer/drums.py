@@ -109,11 +109,7 @@ def scaled_intensity(spec: dict) -> float:
 
 def gen_drums(ctx: Ctx) -> list[Note]:
     part = ctx.spec["parts"]["drums"]
-    style = str(part.get("style", "lofi_hiphop"))
-    template = _STYLES.get(style)
-    if template is None:
-        template = _STYLES["lofi_hiphop"]
-    drawn = _drawn_bars(part.get("grid"))
+    grid = _drawn_bars(part.get("grid"))
     base_vel = float(part.get("velocity", 100)) if "velocity" in part else 100.0
     notes: list[Note] = []
 
@@ -123,6 +119,12 @@ def gen_drums(ctx: Ctx) -> list[Note]:
             continue
         r = ctx.stream(bar, "drums")
         section, local = ctx.section_at(bar), ctx.local(bar)
+        style = ctx.choice("drums", "style", bar, "lofi_hiphop")
+        # a section with a style of its own does not want the song's drawing
+        drawn = [] if section.part("drums", "style") else grid
+        if style == "none" and not drawn:
+            continue
+        template = _STYLES.get(style, _STYLES["lofi_hiphop"])
         energy = ctx.mood_at("energy", bar)
         intensity = min(1.0, ctx.part("drums", "intensity", bar, 0.7) * schema.drum_scale(energy))
         eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(energy, 1e-6))))

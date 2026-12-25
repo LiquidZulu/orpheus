@@ -98,6 +98,12 @@ SECTION_TYPES: dict[str, float] = {
     "ease": 0.8, "calm": 0.6, "outro": 0.65}
 MOODS = ("energy", "tension", "brightness")  # a section may have its own of these
 MAX_SECTIONS = 24
+# What may be different about a part in one section, and which parts have it
+# (None: all with notes).
+SECTION_PART: dict[str, tuple[str, ...] | None] = {
+    "enabled": None, "instrument": ("pad", "chords", "bass", "arp", "melody"), "aux_patch": None,
+    "gain": None, "octave": ("pad", "chords", "bass", "arp", "melody"),
+    "pattern": ("chords", "bass", "arp"), "style": ("drums",)}
 
 
 def _form(*sections: tuple) -> list[dict]:
@@ -279,17 +285,107 @@ def _sections(given: Any, warnings: list[str]) -> list[dict]:
         if kind not in SECTION_TYPES:
             warnings.append(f"{where}: type is one of {', '.join(SECTION_TYPES)}, not {kind!r}")
             kind = "body"
-        for key in set(section) - {"type", "share", "level", *MOODS}:
+        for key in set(section) - {"type", "share", "level", "id", "parts", *MOODS}:
             warnings.append(f"{where}: a section has no '{key}'")
         clean = {"type": kind, "share": number(f"{where}.share", section.get("share"), 1e-4, 1e4)}
         for key in ("level", *MOODS):
             if (v := number(f"{where}.{key}", section.get(key), 0.0, 1.0)) is not None:
                 clean[key] = v
+        if section.get("id"):
+            clean["id"] = str(section["id"])
+        if parts := section_parts(section.get("parts"), f"{where}.parts", warnings):
+            clean["parts"] = parts
         out.append(clean)
     said = [s["share"] for s in out if s["share"] is not None]
     for s in out:
         if s["share"] is None:  # as long as the others usually are
             s["share"] = sum(said) / len(said) if said else 1
+    return out
+
+
+def section_parts(given: Any, where: str, warnings: list[str]) -> dict[str, dict]:
+    """What is different about the parts in a section, without what is wrong."""
+    from . import gm
+    from .composer import drums, parts
+    if given is None:
+        return {}
+    if not isinstance(given, dict):
+        warnings.append(f"{where}: expected an object of part: settings")
+        return {}
+    options = {"pattern": lambda p: parts.PATTERNS[p], "style": lambda p: drums.STYLE_NAMES}
+    out: dict[str, dict] = {}
+    for name in PLAYED:  # in one order, whatever the doc's
+        if (part := given.get(name)) is None:
+            continue
+        if not isinstance(part, dict):
+            warnings.append(f"{where}.{name}: expected an object")
+            continue
+        clean = {}
+        for key, whose in SECTION_PART.items():
+            v = part.get(key)
+            if v is None:
+                continue
+            at, wrong = f"{where}.{name}.{key}", None
+            if whose and name not in whose:
+                wrong = f"there is no such setting for {name}"
+            elif key == "enabled":
+                wrong = None if isinstance(v, bool) else f"expected true or false, got {v!r}"
+            elif key == "instrument":
+                try:
+                    gm.program(v)
+                except ValueError as e:
+                    wrong = str(e)
+            elif key == "aux_patch":
+                wrong = None if isinstance(v, str) else f"expected a name, got {v!r}"
+            elif key in options:
+                known = options[key](name)
+                wrong = None if v in known else f"it is one of {', '.join(known)}, not {v!r}"
+            else:
+                lo, hi = _PART_CLAMPS[key]
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    wrong = f"expected a number, got {v!r}"
+                elif not lo <= v <= hi:
+                    warnings.append(f"{at}: {v} clamped to [{lo:g}, {hi:g}]")
+                    v = min(hi, max(lo, v))
+            if wrong:
+                warnings.append(f"{at}: {wrong}")
+            else:
+                clean[key] = v
+        for key in set(part) - set(SECTION_PART):
+            warnings.append(f"{where}.{name}: '{key}' cannot differ in a section; only "
+                            f"{', '.join(SECTION_PART)} can")
+        if clean:
+            out[name] = clean
+    for name in set(given) - set(PLAYED):
+        warnings.append(f"{where}: there is no part '{name}'")
+    return out
+
+
+def section_ids(entries: list[dict]) -> list[str]:
+    """What the random choices of each section go by: its `id`, or else its type and
+    which of those it is."""
+    seen: dict[str, int] = {}
+    out = []
+    for s in entries:
+        if "id" not in s:
+            seen[s["type"]] = seen.get(s["type"], 0) + 1
+        out.append(s.get("id") or f"{s['type']}/{seen[s['type']]}")
+    return out
+
+
+def identified(entries: list[dict]) -> list[dict]:
+    """The same with their ids written down, so that they keep their music when
+    others come, go or trade places. Those with `"id": None` are new."""
+    ids = section_ids([s for s in entries if "id" not in s or s["id"]])
+    taken, old, out = set(ids), iter(ids), []
+    for s in entries:
+        if "id" in s and not s["id"]:
+            n = next(n for n in range(1, len(entries) + len(taken) + 2) if f"{s['type']}/{n}" not in taken)
+            name = f"{s['type']}/{n}"
+            taken.add(name)
+        else:
+            name = next(old)
+        out.append({**s, "id": name})
     return out
 
 

@@ -358,12 +358,15 @@ def _overview(edit: Edit) -> str:
     edit.check()
     song = compose(edit.spec, edit.cue, seed, edit.curves, edit.clock)
     at = lambda bar: f"{edit.clock.seconds(bar * 4):.4g}"  # noqa: E731
-    playing = {s.name: len(s.notes) for s in song.stems}
+    playing: dict[str, int] = {}
+    for s in song.stems:
+        playing[s.part] = playing.get(s.part, 0) + len(s.notes)
     out = [f"{edit.name}: {edit.cue['genre']}, {edit.cue['duration']:g} s, {song.bpm:g} bpm, "
            f"{song.key_root} {song.mode}, {song.bars} bars of 4 beats",
            "Sections: " + ", ".join(f"{s.index} {s.name} {s.letter} from {at(s.start_bar)} s (bar {s.start_bar + 1}"
                                     + "".join(f", own {m} {s.own(m):g}" for m in schema.MOODS
-                                              if s.own(m) is not None) + ")"
+                                              if s.own(m) is not None)
+                                    + (", own " + "/".join(s.entry["parts"]) if s.entry.get("parts") else "") + ")"
                                     for s in song.sections), "", "Parts:"]
     for track in desk.tracks(edit.spec):
         name = track["name"]

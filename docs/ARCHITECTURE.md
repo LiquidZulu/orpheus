@@ -49,6 +49,17 @@ comes from a stream of its own, named after the section and the bar's number in 
 voice leading, is carried over a border. What does change is the end of a section: its last
 bar has the drum fill, and its last chords are the end of the progression.
 
+The same goes for inserting and removing them: a stream is named by the section's `id`, or
+its type and number (`schema.section_ids`), and whoever changes the list writes the ids down
+first (`schema.identified`, and in `form.js`). Its chords and motif go by its type, not by
+the letter it is shown with.
+
+A section can have other settings for a part (`schema.SECTION_PART`). The composer asks for
+those by the bar (`Ctx.part`, `Ctx.choice`), and volume becomes a curve. Another *sound*
+makes another stem, `melody-flute`, which has only the notes of the sections that want it and
+goes through the same strip and effects on a track of its own. `Stem.part` says whose it is.
+An effect that listens to a part hears only its usual sound.
+
 In the page, `web/form.js` has the edges, names and panel. A section's settings are at
 `sections.<i>.<name>`, which `store` folds into the list. Dragging an edge also moves the
 points of drawn automation with the music; code can follow it by what `now` tells

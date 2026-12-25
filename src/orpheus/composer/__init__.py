@@ -23,7 +23,9 @@ from .clock import BEATS_PER_BAR, Clock, plan_clock
 
 @dataclass
 class Stem:
-    name: str
+    name: str  # the part's; or with another sound, in the sections that have one, that too
+    part: str
+    sound: tuple[str, str]  # (aux patch or "", instrument)
     program: int
     channel: int
     notes: list[Note]  # in beats at the average tempo
@@ -38,13 +40,23 @@ class Section:
     bars: int
     mult: float  # energy multiplier
     name: str
-    key: str  # its name, and which of that name: what its random choices go by
+    key: str  # what its random choices go by (schema.section_ids)
     index: int  # in the song's list of sections
     entry: dict  # as it is there
     letter: str = "A"  # harmonic/melodic material: A = home, B/C = contrast
 
+    @property
+    def material(self) -> str:
+        """What it has in common with others: "A", or its name. Unlike the letters, that
+        stays when another section comes before it."""
+        return "A" if self.letter == "A" else self.name
+
     def own(self, mood: str) -> float | None:
         return self.entry.get(mood)
+
+    def part(self, name: str, key: str) -> object:
+        """What is different about a part here; None if that is as in the song."""
+        return self.entry.get("parts", {}).get(name, {}).get(key)
 
 
 @dataclass
@@ -93,15 +105,23 @@ def humanize(notes: list[Note], amount_at, stream_at) -> list[Note]:
 
 def plan_sections(entries: list[dict], clock: Clock) -> list[Section]:
     out: list[Section] = []
-    bar, seen = 0, {}
+    bar, ids = 0, schema.section_ids(entries)
     for index, bars in clock.sections:
         entry = entries[index]
         name = entry["type"]
-        seen[name] = seen.get(name, 0) + 1
         out.append(Section(bar, bars, entry.get("level", schema.SECTION_TYPES[name]), name,
-                           f"{name}/{seen[name]}", index, entry))
+                           ids[index], index, entry))
         bar += bars
     return out
+
+
+def _sound(section: Section, pname: str, usual: tuple[str, str]) -> tuple[str, str]:
+    """What a part is played with in a section. An instrument by itself is meant to be
+    heard, so no synth in its place."""
+    patch, instrument = (section.part(pname, k) for k in ("aux_patch", "instrument"))
+    if patch is None and instrument is None:
+        return usual
+    return patch or "", str(instrument) if instrument is not None else usual[1]
 
 
 def _rotate(prog: list[str], k: int) -> list[str]:
@@ -116,7 +136,8 @@ def plan_form(spec: dict, sections: list[Section], base_labels: tuple, contrast_
     The first section, intro and outro are home material (A). Other
     section *names* get contrasting material with probability
     `harmony.contrast`; repeated names (e.g. two peaks) share a letter,
-    like a recurring chorus. Returns (main progression, letter -> prog).
+    like a recurring chorus. Which material goes by the name, whatever
+    other sections there are. Returns (main progression, letter -> prog).
     """
     r = rng.stream(*base_labels, "progression")
     pool = [list(p) for p in spec["harmony"]["progressions"]]
@@ -126,18 +147,18 @@ def plan_form(spec: dict, sections: list[Section], base_labels: tuple, contrast_
     rf.shuffle(others)
     progs: dict[str, list[str]] = {"A": main}
     by_name: dict[str, str] = {}
-    letters = iter("BCDEFG")
+    letters = iter("BCDEFGHIJ")
+    contrasting = [name for name in schema.SECTION_TYPES if name not in ("intro", "outro")]
     for i, s in enumerate(sections):
         roll = rng.stream(*base_labels, "form", s.name).random()
-        if i == 0 or s.name in ("intro", "outro", "tail"):
+        if i == 0 or s.name in ("intro", "outro"):
             s.letter = "A"
         elif s.name in by_name:
             s.letter = by_name[s.name]
         elif roll < contrast_at(s.start_bar):
             s.letter = next(letters, "B")
-            if s.letter not in progs:
-                progs[s.letter] = (others.pop(0) if others
-                                   else _rotate(main, 1 + len(progs)))
+            nth = contrasting.index(s.name)
+            progs[s.letter] = others[nth] if nth < len(others) else _rotate(main, 1 + nth)
         else:
             s.letter = "A"
         by_name.setdefault(s.name, s.letter)
@@ -252,7 +273,7 @@ def outline(spec: dict, clock: Clock, duration: float) -> dict:
         moods = {m: song[m] if s.own(m) is None else s.own(m) for m in schema.MOODS}
         if s.own("energy") is None:
             moods["energy"] = min(1.0, song["energy"] * s.mult)
-        out.append({"name": s.name, "index": i, "nth": int(s.key.split("/")[1]), "count": count[s.name],
+        out.append({"name": s.name, "index": i, "nth": sum(o.name == s.name for o in sections[:i + 1]), "count": count[s.name],
                     "start": clock.seconds(s.start_bar * BEATS_PER_BAR), "end": end,
                     "firstBar": s.start_bar, "bars": s.bars, **moods})
     beats = [clock.beat(i * BEATS_EVERY_S) for i in range(int((duration + automation.TAIL_S)
@@ -317,6 +338,10 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         part = spec["parts"][pname]
         if not notes:
             return
+        usual = (str(part.get("aux_patch") or ""), str(part.get("instrument") or ""))
+        # by the bar they are written in, before anything moves them about
+        sounds = [_sound(section_at(sections, int(n.start // BEATS_PER_BAR)), pname, usual)
+                  for n in notes]
         h, v = float(part.get("humanize", 0.0)), float(part.get("velocity", 64))
         if f"parts.{pname}.velocity" in curves.curves:
             notes = [replace(n, vel=min(127, max(1, round(
@@ -325,28 +350,35 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         if h > 0 or f"parts.{pname}.humanize" in curves.curves:
             notes = humanize(notes, lambda beat: ctx.part(pname, "humanize", beat / BEATS_PER_BAR, h),
                              lambda bar: ctx.stream(bar, "humanize", pname))
-        notes.sort(key=lambda n: (n.start, n.pitch))
-        prog = 0 if is_drums else gm.program(part["instrument"])
-        stems.append(Stem(
-            name=pname, program=prog, channel=channel, notes=notes,
-            gain=float(part.get("gain", 0.8)),
-            reverb=float(part.get("reverb", 0.0)),
-            is_drums=is_drums,
-        ))
+        by_sound: dict[tuple[str, str], list[Note]] = {}
+        for n, sound in zip(notes, sounds):
+            by_sound.setdefault(sound, []).append(n)
+        for sound, own in by_sound.items():
+            own.sort(key=lambda n: (n.start, n.pitch))
+            patch, instrument = sound
+            stems.append(Stem(
+                name=pname if sound == usual else f"{pname}-{patch or instrument or 'kit'}",
+                part=pname, sound=sound, program=0 if is_drums else gm.program(instrument),
+                channel=channel, notes=own, gain=float(part.get("gain", 0.8)),
+                reverb=float(part.get("reverb", 0.0)), is_drums=is_drums,
+            ))
+
+    def plays(pname: str) -> bool:
+        """At all, if only in one section."""
+        return bool(p[pname].get("enabled")) or any(s.part(pname, "enabled") for s in sections)
 
     p = spec["parts"]
-    if p["pad"].get("enabled"):
+    if plays("pad"):
         add_stem("pad", parts_mod.gen_pad(ctx), 1)
-    if p["chords"].get("enabled"):
+    if plays("chords"):
         add_stem("chords", parts_mod.gen_chords(ctx), 2)
-    if p["bass"].get("enabled"):
+    if plays("bass"):
         add_stem("bass", parts_mod.gen_bass(ctx), 3)
-    if p["arp"].get("enabled"):
+    if plays("arp"):
         add_stem("arp", parts_mod.gen_arp(ctx), 4)
-    if p["melody"].get("enabled"):
+    if plays("melody"):
         add_stem("melody", melody_mod.gen_melody(ctx), 5)
-    if p["drums"].get("enabled") and (
-            p["drums"].get("grid") or p["drums"].get("style", "none") != "none"):
+    if plays("drums"):
         add_stem("drums", drums_mod.gen_drums(ctx), 9, is_drums=True)
 
     if clock.moves:
