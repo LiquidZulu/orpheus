@@ -102,7 +102,8 @@ async function selectCue(video, cue, { autorender = true, saved = null } = {}) {
   const data = await api(`/api/resolve?video=${encodeURIComponent(video)}&cue=${encodeURIComponent(cue)}`);
   if (state.video !== video || state.cue !== cue) return; // picked another meanwhile
   state.docSpec = data.spec;
-  store.base = { automation: data.spec.automation };
+  store.base = { automation: data.spec.automation, sections: data.spec.sections };
+  form.own = data.made_of;
   automation.point = null;
   if (!again) {
     automation.written = {};
@@ -230,7 +231,9 @@ async function showTake(take, song) {
     + (take.form ? Object.entries(take.form).map(([l, p]) => `${l}: ${p.join(" → ")}`).join("\n")
                  : `progression: ${take.progression.join(" → ")}`)
     + "\nnotes: " + Object.entries(take.stems).map(([n, s]) => `${n} ${s.notes}`).join(", ");
+  form.own = take.made_of;
   const sections = take.sections.map((s) => ({
+    index: s.index, entry: s.entry, bar: s.start_bar, bars: s.bars,
     start: barAt(s.start_bar), length: barAt(s.start_bar + s.bars) - barAt(s.start_bar), mult: s.mult,
     name: s.name + (s.letter ? ` ${s.letter}` : ""),
   }));
@@ -269,6 +272,8 @@ function describeChange([path, value]) {
   if (path === "automation") return value.length ? value.map((l) =>
     `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
   if (path.endsWith(".look")) return "";
+  if (path === "sections") return value.length
+    ? `sections ${value.map((s) => Math.round(100 * s.share / sum(value, "share"))).join("/")}%` : "the form's sections";
   if (path.startsWith("toggles.")) return `${rest.replaceAll("_", " ")} ${value ? "on" : "off"}`;
   if (rest === "grid") return value ? "drums drawn" : "drum style";
   if (rest === "chain") return value.length ? `${part}: ${value.map((e) => effectOf(e).label.toLowerCase() + (e.off ? " off" : "")).join(" → ")}` : `${part} without effects`;
@@ -394,14 +399,6 @@ function drawTimeline() {
     const tall = p * h; // a chunk fills up as its stems finish
     g.fillRect(left, h - tall, right - left - gap, tall);
   });
-  g.font = "11px ui-monospace, monospace";
-  g.textBaseline = "middle";
-  for (const s of desk.sections) {
-    g.fillStyle = "#0e1116";
-    g.fillRect(x(s.start), 0, 1, h);
-    g.fillStyle = "#e6ecf5";
-    if (g.measureText(s.name).width + 8 < x(s.length)) g.fillText(s.name, x(s.start) + 5, h / 2);
-  }
 }
 
 /* The moving parts, every frame. */
@@ -556,6 +553,11 @@ async function boot() {
   automation.learn(catalog.controls.flatMap((g) => g.items));
   $("#controls").append(...catalog.controls.map((g) => controlGroup(g.group, g.items)));
   $("#toggles").append(...catalog.toggles.map((item) => explained(buildControl(item), item)));
+  form.setUp();
+  const { items } = catalog.controls[0];
+  const long = items.find((item) => item.path === "duration");
+  const box = numberBox(long, setting("duration"));
+  $("#timeline-head").append(register(el("span", {}, box, " s"), "duration", ["duration"], box.show));
   setUpPlayer();
   if (!videos.length) {
     setStatus("no video docs found — create one with: orpheus new video my-video", "err");

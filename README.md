@@ -89,6 +89,12 @@ Switch a lane to *code* to write the curve as a JavaScript function instead: `f(
 gets the seconds and returns the knob's value. The names it can use are listed beside
 it, `beat(t)` among them.
 
+**Sections:** the song is as long as you set it, next to *song* above the tracks. Drag the
+edge between two sections on the timeline to give one more of it and the other less; the
+rest of the song stays as it is. An edge goes to the nearest whole phrase, or exactly where
+you let go with the *Sections end exactly where put* toggle. Click a section's name for its own
+mood and its type, and right-click the timeline to split or remove one.
+
 **Names and colours:** right-click the box of a track or lane, or open it: name, colour
 and height are at the top.
 

@@ -44,7 +44,7 @@ const desk = {
   sections: [],
   duration: 0,
   barTimes: [0, 1],  // when each bar begins, in seconds
-  selected: null,    // a part, or "automation:<knob>"
+  selected: null,    // a part, "automation:<knob>" or "section:<i>"
   solo: new Set(),
   loop: null,        // { start, end, bars } in seconds
   lanes: new Map(),  // part -> its elements
@@ -66,6 +66,7 @@ const desk = {
   /* The lanes and the editor, after any change. */
   refresh() {
     const { selected } = this;
+    if (/^section:/.test(selected)) this.selected = this.panelFor(selected);
     for (const track of this.tracks) this.refreshLane(track);
     this.arrange();
     if (this.selected !== selected) { // its lane is gone
@@ -73,6 +74,7 @@ const desk = {
       this.onselect(this.selected);
     }
     this.showEditor();
+    form.show();
   },
 
   /* A knob nobody set stands at its own default. */
@@ -254,6 +256,7 @@ const desk = {
   /* ------------------------------------------------------------- notes */
   setSong({ notes, sections, duration, bpm, barTimes }) {
     Object.assign(this, { notes, sections, duration, bpm, barTimes });
+    form.show();
     this.drawLanes();
   },
 
@@ -287,7 +290,7 @@ const desk = {
 
   drawSections(g, w, h) {
     const x = (s) => s / this.duration * w;
-    this.sections.forEach((s, i) => {
+    form.sections.forEach((s, i) => {
       g.fillStyle = i % 2 ? "#ffffff05" : "#ffffff0b";
       g.fillRect(x(s.start), 0, x(s.length), h);
     });
@@ -376,6 +379,8 @@ const desk = {
 
   /* That panel if there is one; for an automation that is gone, its part's. */
   panelFor(name) {
+    const section = name?.match(/^section:(\d+)$/)?.[1];
+    if (section) return form.entries()[section] ? name : null;
     const knob = name?.match(/^automation:(.+)/)?.[1];
     if (knob && automation.lane(knob)) return name;
     const part = knob ? partOf(knob) : name;
@@ -386,6 +391,8 @@ const desk = {
     const editor = $("#editor");
     const knob = this.selected?.match(/^automation:(.+)/)?.[1];
     if (knob && automation.lane(knob)) return this.showAutomation(editor, knob);
+    const section = this.selected?.match(/^section:(\d+)$/)?.[1];
+    if (section && form.entries()[section]) return this.showSection(editor, +section);
     const track = this.tracks.find((t) => t.name === this.selected);
     editor.hidden = !track;
     if (!track) { this.shape = null; return; }
@@ -405,6 +412,17 @@ const desk = {
     editor.style.setProperty("--part", color(track.name));
     this.style.show();
     if (track.pattern) pattern.show(track.pattern);
+  },
+
+  showSection(editor, i) {
+    editor.hidden = false;
+    if (this.shape !== `section:${i}`) {
+      this.shape = `section:${i}`;
+      this.panel = form.editor(i);
+      editor.replaceChildren(...this.panel);
+    }
+    editor.style.setProperty("--part", "var(--accent)");
+    this.panel.show();
   },
 
   showAutomation(editor, knob) {
