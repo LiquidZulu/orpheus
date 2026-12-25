@@ -94,6 +94,18 @@ SONG = [
     ]},
 ]
 
+# schema.TOGGLES, as the page shows them: `about` is what one does, `on` and `off` are
+# what speaks for each
+TOGGLES = [
+    {"path": "toggles.skip_aux_silence", "label": "Skip silence in synths", "type": "switch",
+     "about": "After a rest, a synth starts rendering at its next note, instead of rendering the "
+              "silence before it too.",
+     "on": "Faster: about 10% for new notes in a song with many rests. But waves and noise start "
+           "elsewhere, so some hits change slightly, and a bass note that comes in together with "
+           "a kick can be stronger or weaker.",
+     "off": "Slower, with the silence rendered as well. Try it if a hit after a rest sounds thin."},
+]
+
 # part -> how it plays: its own controls, before those every part has
 _PLAYING = {
     "pad": lambda p: [],
@@ -207,7 +219,7 @@ def settings(spec: dict) -> dict[str, dict]:
                 look(i)
         elif isinstance(item, dict):
             kind = item.get("type")
-            if kind in ("slider", "select", "seed"):
+            if kind in ("slider", "select", "seed", "switch"):
                 out[item["path"]] = item
             elif kind == "soundfont":
                 out[item["path"]] = _select(item["path"], item["label"], sorted(paths.soundfonts()))
@@ -238,7 +250,7 @@ def settings(spec: dict) -> dict[str, dict]:
             else:
                 look(list(item.values()))
 
-    look(SONG)
+    look([SONG, TOGGLES])
     for track in tracks(spec):
         base = f"parts.{track['name']}"
         out[f"{base}.enabled"] = {"path": f"{base}.enabled", "type": "switch", "label": "Plays"}

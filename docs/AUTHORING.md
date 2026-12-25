@@ -72,6 +72,7 @@ run `orpheus check` and fix warnings.
     genre's list and adds chromatic movement.
   - `brightness`: muffled/warm → open/airy. Scales the master lowpass.
 - `seed` (cue level): re-roll just this cue.
+- `toggles`: not for authors. Don't write it, and leave it as it is if a cue has one.
 - `overrides`: a partial genre doc, deep-merged over the genre. Use
   sparingly — e.g. `{"parts": {"drums": {"style": "half_time"}}}`.
 

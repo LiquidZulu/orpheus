@@ -73,7 +73,7 @@ class Tools:
                  "range or choices.",
                  {"song": SONG, "under": {"type": "string", "description":
                   'Where to look, such as "parts.pad", "parts.pad.synth", "fx.master", "harmony", "automation", '
-                  'or "all".'}}, self.look, reads=True),
+                  'or "all". "toggles" are switches of the engine: leave them, unless asked about one.'}}, self.look, reads=True),
             Tool("change", "Change settings, as one step to undo. Values are what `look` shows: a number in "
                  "range, one of the choices, true or false. Also whole lists (parts.pad.chain, "
                  "fx.master.eq), a drawn drum pattern (parts.drums.grid, null for the style's own) and "
@@ -368,7 +368,7 @@ def _overview(edit: Edit) -> str:
             + (f", effects: {' > '.join(chain)}" if chain else ""))
     out.append("\nThe song's own settings:")
     out += ["  " + _line(edit, p) for p in edit.settings
-            if not re.match(r"parts\.(?!texture)|automation", p)]
+            if not re.match(r"parts\.(?!texture)|automation|toggles", p)]
     out.append("\nAutomation:" if edit.lanes else "\nNo automation.")
     out += [f"  {lane['knob']}: " + (f"code: {lane['code'].strip()}" if lane["kind"] == "code"
                                     else f"points: {json.dumps(lane['points'])}")

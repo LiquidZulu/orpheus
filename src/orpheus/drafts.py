@@ -103,6 +103,9 @@ def _write_doc(video_name: str, cue_id: str, nested: dict) -> Path:
     for macro in schema.MACROS:
         if macro in nested:
             cue[macro] = nested.pop(macro)
+    if toggles := nested.pop("toggles", None):
+        had = cue.get("toggles")
+        cue["toggles"] = {**(had if isinstance(had, dict) else {}), **toggles}
     cue["overrides"] = schema.merge_overrides(cue.get("overrides") or {}, nested)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(video, f, indent=2)
