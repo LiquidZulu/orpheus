@@ -391,6 +391,13 @@ class Handler(BaseHTTPRequestHandler):
             _json_response(self, {"error": str(e)}, 500)
 
 
+class Studio(ThreadingHTTPServer):
+    # Every block and event stream is a connection of its own. Python's default of
+    # 5 waiting ones overflows with a few tabs open, and a browser that is turned
+    # away only tries again a second later.
+    request_queue_size = 128
+
+
 def _warm_up() -> None:
     """Have the renderers ready by the first render."""
     try:
@@ -404,7 +411,7 @@ def _warm_up() -> None:
 def serve(port: int = 7700) -> None:
     paths.build_dir().mkdir(parents=True, exist_ok=True)
     threading.Thread(target=_warm_up, daemon=True).start()
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = Studio(("127.0.0.1", port), Handler)
     print(f"orpheus studio -> http://localhost:{port}")
     print("ctrl-c to stop")
     try:
