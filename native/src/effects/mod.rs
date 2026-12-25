@@ -119,6 +119,15 @@ impl Effect {
         }
     }
 
+    /// The gain of a setting in dB, over a sound.
+    fn turn_up(&self, name: &str, x: &mut Sound) {
+        let mut gains = self.line(name, x);
+        gains.iter_mut().for_each(|g| *g = math::to_gain(*g));
+        for ch in &mut x.ch {
+            ch.iter_mut().zip(&gains).for_each(|(s, g)| *s *= g);
+        }
+    }
+
     fn word(&self, name: &str) -> &str {
         self.words.get(name).unwrap_or_else(|| panic!("fx {}: no {name}", self.kind))
     }

@@ -78,7 +78,7 @@ pub fn phaser(x: &mut Sound, e: &Effect) {
 pub fn wahwah(x: &mut Sound, e: &Effect) {
     let start = e.first("start", x.from) / 360.0;
     let (phase, depth, mix) = (e.get("phase"), e.get("depth"), e.get("mix"));
-    let gain = from_db(e.first("output_db", x.from)) as f32;
+    let output = e.get("output_db");
     let mut memory = [[0f32; 2]; 2];
     for (at, n, frame) in steps(x.from, x.len()) {
         let swing = (2.0 * PI * (phase.at(frame) + start)).sin();
@@ -87,6 +87,7 @@ pub fn wahwah(x: &mut Sound, e: &Effect) {
         let k = 1.0 / e.get("resonance").at(frame) as f32;
         let a = 1.0 / (1.0 + g * (g + k));
         let wet = mix.at(frame) as f32;
+        let gain = from_db(output.at(frame)) as f32;
         for i in at..at + n {
             for c in 0..2 {
                 // Zavalishin's state variable filter, which may be moved about

@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 
 use super::filters::{Biquads, Design, Section};
 use super::math::{angle, exp, sine, tanh, to_db, to_gain};
-use super::{from_db, Effect, Sound};
+use super::{Effect, Sound};
 
 const TIMES: usize = 4;
 /// Of the filter between the rates, for each of the phases.
@@ -110,7 +110,7 @@ fn filter(x: &[f32], taps: &[f32; TAPS], out: &mut [f32]) {
 pub fn distortion(x: &mut Sound, e: &Effect) {
     let amount = e.first("amount", x.from).clamp(0.0, 1.0);
     let (kind, amount) = (e.word("kind"), amount as f32);
-    let output = from_db(e.first("output_db", x.from)) as f32 * level(kind, amount);
+    let output = level(kind, amount);
     let between = between();
     // The sound at four times the rate is kept as four at the old one, each a
     // quarter of a frame later than the last. Going up, each comes from its own
@@ -149,5 +149,6 @@ pub fn distortion(x: &mut Sound, e: &Effect) {
         sections.push(Section::lowpass(tone, 0.5f64.sqrt()));
     }
     Biquads::new(sections).run(&mut wet);
+    e.turn_up("output_db", &mut wet);
     x.blend(&wet, e.get("mix"));
 }
