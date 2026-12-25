@@ -31,6 +31,7 @@ takes.py                 the song in blocks (2 s), each mixed from the tracks
                          wow/flutter, highpass, lowpass, glue reverb, compand
 scheduler.py             what to render next
 kernel.export            loudness gain, limiter -> 24-bit WAV
+exports.py               the same song again, a WAV per part
 ```
 
 ## Rendering in any order
@@ -107,6 +108,19 @@ ahead); `native/src/effects/` is what they do; `web/effects.js` is what they loo
 
 After changing one, check it from both ends: `cargo test`, and that a track in pieces of 6 s
 is the same as in one piece, with its knobs at rest and moving.
+
+## Stems
+
+`exports.py` writes each part of a finished song to its own WAV, for the studio
+(`POST /api/stems`) and for `orpheus render --stems`. **Their sum is the song**, to 24-bit
+rounding, and a change to the master must keep it so (`block::stems`):
+
+- what treats a sum like each of its parts (filters, reverb, wow, fades) runs on each part;
+- what depends on the whole (saturation, compressor, limiter) comes down to a gain per
+  sample. It is worked out from the mix, and every part gets it.
+
+They are mixed straight into the WAVs, 10 s at a time, from the tracks in the cache; only
+those pass through the scheduler, after whatever is being listened to.
 
 ## Determinism
 

@@ -43,6 +43,7 @@ commercial use). Nothing is installed globally.
 orpheus list                     # what's here
 orpheus render example-video     # render every cue -> build/example-video/
 orpheus render example-video --cue montage
+orpheus render example-video --stems   # also each part in a file of its own
 orpheus serve                    # dial-tweaking UI at http://localhost:7700
 orpheus new genre my-genre       # scaffold docs
 orpheus new video my-video
@@ -99,6 +100,19 @@ The history goes back to
 an earlier take, dials included. **Save to doc** writes your changes into the
 video JSON as cue `overrides`, so the CLI renders exactly what you heard, and an
 LLM can go on from there: everything on the page is a line in the docs.
+
+**Stems:** when the song is rendered, *stems…* beside the download gives you its parts as
+separate files, all at once or one at a time, to go on with in other software.
+
+- *As in the song*: put them on tracks at the same volume and they add up to exactly the
+  song. Turn one down, and the rest stays as it was.
+- *Without the master effects*: before the master's equalizer, filters, saturation, wow,
+  reverb, compressor and limiter, to do those yourself. Volumes, each part's own effects and
+  the pump are still in there.
+
+A part that is turned off (**M**) has no stem. They are 32-bit float WAVs: a part alone can
+peak above 0 dB, and in these it doesn't clip. From the command line:
+`orpheus render my-video --stems`, or `--dry` for the second kind, into `<cue>-stems/`.
 
 **Rendering**, on the left: *chunk* is the length of the pieces the song renders
 in (2 s). Smaller ones play sooner after a change, but the whole song takes a
