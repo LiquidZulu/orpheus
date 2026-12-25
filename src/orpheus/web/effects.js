@@ -90,7 +90,7 @@ function effectCard(path, i, arrange) {
       });
       return box;
     }
-    const own = s.part ? s.options.filter((o) => o !== part) : s.options;
+    const own = s.part ? desk.tracks.map((t) => t.name).filter((o) => o !== part) : s.options;
     const select = el("select", { "aria-label": s.label }, ...own.map((value) =>
       el("option", { value, textContent: value })));
     select.addEventListener("change", () => set({ [s.path]: select.value }));

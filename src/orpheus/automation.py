@@ -235,11 +235,12 @@ class Automation:
         return [b for b in moving if isinstance(b["db"], Curve) or b["db"]]
 
 
-def build(spec: dict, duration: float, bpm: float, beat_at: Callable[[float], float] | None,
-          warnings: list[str], only: Callable[[str], bool] = lambda knob: True,
+def build(spec: dict, duration: float, music: dict, warnings: list[str],
+          only: Callable[[str], bool] = lambda knob: True,
           into: Automation | None = None) -> Automation:
-    """The curves of a resolved spec. `beat_at` counts beats, for code; `only`
-    picks the knobs, since the tempo has to be known before the others."""
+    """The curves of a resolved spec. `music` is what code gets to know of the song
+    (composer.outline); `only` picks the knobs, since the tempo has to be known
+    before the others."""
     from . import desk  # it knows every knob
     out = into or Automation()
     lanes = [lane for lane in spec.get("automation") or [] if only(lane["knob"])]
@@ -268,7 +269,7 @@ def build(spec: dict, duration: float, bpm: float, beat_at: Callable[[float], fl
                 tuple((p["at"], float(p["value"]), p["ease"]) for p in lane["points"]),
                 knob["min"], knob["max"], knob.get("curve", 1), n)
     if written:
-        _run(written, spec, n, duration, bpm, beat_at, warnings, out)
+        _run(written, spec, n, duration, music, warnings, out)
     return out
 
 
@@ -300,18 +301,14 @@ def _drawn(points: tuple, lo: float, hi: float, bend: float, n: int) -> Curve:
 
 
 # -------------------------------------------------------------------- code
-def _run(written: list[tuple[dict, dict]], spec: dict, n: int, duration: float, bpm: float,
-         beat_at: Callable[[float], float] | None, warnings: list[str],
-         out: Automation) -> None:
+def _run(written: list[tuple[dict, dict]], spec: dict, n: int, duration: float, music: dict,
+         warnings: list[str], out: Automation) -> None:
     for lane, knob in written:
         path = lane["knob"]
         lo, hi = knob["min"], knob["max"]
-        scope = {"min": lo, "max": hi, "rest": _rest(spec, knob), "bpm": bpm,
-                 "duration": duration}
-        beats = [beat_at(i) for i in range(n * STEP // SR + 2)] if beat_at else None
+        scope = {"min": lo, "max": hi, "rest": _rest(spec, knob), "duration": duration, **music}
         try:
-            curve = evaluate(lane["code"], json.dumps({**scope, "beats": beats, "n": n,
-                                                       "step": STEP / SR}))
+            curve = evaluate(lane["code"], json.dumps({**scope, "n": n, "step": STEP / SR}))
         except ValueError as e:
             out.errors[path] = str(e)
             if not lane["muted"]:
@@ -335,7 +332,7 @@ def _rest(spec: dict, knob: dict) -> float:
 
 @lru_cache(maxsize=256)
 def evaluate(code: str, setup: str) -> Curve:
-    """The curve of a function f(t) in JavaScript. ValueError says what is wrong
+    """The curve of a function f(t, now) in JavaScript. ValueError says what is wrong
     with it. The code gets no way to reach anything: see curve-runner.js."""
     node = shutil.which("node")
     if not node:

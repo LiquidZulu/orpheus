@@ -37,16 +37,23 @@ const store = {
   at: null,       // the moment a drag began, which is what it is about
 
   /* What it is set to, and what it is right now: automation may move it. */
-  rest(path) { return path in this.overrides ? this.overrides[path] : this.base[path]; },
+  rest(path) {
+    const section = form.at(path);
+    if (section) return form.value(section);
+    return path in this.overrides ? this.overrides[path] : this.base[path];
+  },
   get(path) { return automation.over(path, this.rest(path)); },
-  changed(path) { return path in this.overrides; },
+  changed(path) {
+    const section = form.at(path);
+    return section ? form.has(section) : path in this.overrides;
+  },
 
   set(path, value, live = false, quiet = false) { this.setAll({ [path]: value }, live, quiet); },
 
   /* Several at once, as one change. `live`: a drag that is still going on.
    * `quiet`: something that is not heard. */
   setAll(values, live = false, quiet = false) {
-    values = automation.take(values);
+    values = form.fold(automation.take(values));
     for (const [path, value] of Object.entries(values)) {
       if (same(value, this.base[path])) delete this.overrides[path];
       else this.overrides[path] = value;

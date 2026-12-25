@@ -34,6 +34,52 @@ kernel.export            loudness gain, limiter -> 24-bit WAV
 exports.py               the same song again, a WAV per part
 ```
 
+## Sections
+
+A song is as long as its `duration`, and its sections share that out: `sections` in the spec,
+or those of its form (`schema.FORMS`). `clock.plan_clock` gives each its bars. Every border
+is rounded to a phrase by itself (`lay_out`), so moving one moves no other. With the
+`exact_sections` toggle a border is at exactly its share of the seconds, and the tempo
+of each section bends until whole bars fit (`_exact`); to the rest of the engine that is
+an automated tempo.
+
+**Making a section longer must not change the music around it.** So what is random in a bar
+comes from a stream of its own, named after the section and the bar's number in it
+(`Ctx.stream`), never from one that runs through the song; and nothing, such as
+voice leading, is carried over a border. What does change is the end of a section: its last
+bar has the drum fill, and its last chords are the end of the progression.
+
+**Ripples** change one section by whole bars and move all after it along. For that the tempo
+is held (`tempo.bpm`), each section says its `bars`, and `duration` follows. These
+count only while they add up (`plan_clock`): set the length by hand, and it is shares again. In
+exact mode the held tempo and the shares are enough. What must stay as it is may not
+know where in the song it is, nor how long another section is: patterns count from the start of
+their section, a motif takes its chords from its own section (`chord_in`), and stems are cut
+anew from the start of each (`marks` in stems.py), so that a synth starts at the same place in its
+notes, and is measured on the same ones. A section that was trimmed also keeps what it was
+`written` for; with the `plain_trims` toggle it is composed for that many bars and cut off.
+
+The same goes for inserting and removing them: a stream is named by the section's `id`, or
+its type and number (`schema.section_ids`), and whoever changes the list writes the ids down
+first (`schema.identified`, and in `form.js`). Its chords and motif go by its type, not by
+the letter it is shown with.
+
+A section can have other settings for a part (`schema.SECTION_PART`). The composer asks for
+those by the bar (`Ctx.part`, `Ctx.choice`), and volume becomes a curve. Another *sound*
+makes another stem, `melody-flute`, which has only the notes of the sections that want it and
+goes through the same strip and effects on a track of its own. `Stem.part` says whose it is.
+An effect that listens to a part hears only its usual sound.
+
+Parts beyond the usual six (`schema.added`) are complete parts of the spec with a `role`, which
+is what decides how they are written, drawn and pumped; their name is for their settings and
+random streams. So ask for `schema.played(spec)` and `schema.role(spec, name)`, not for a
+list of names. They are off by default, and a section turns one on with its `parts`.
+
+In the page, `web/form.js` has the edges, names and panel. A section's settings are at
+`sections.<i>.<name>`, which `store` folds into the list. Dragging an edge also moves the
+points of drawn automation with the music; code can follow it by what `now` tells
+(`composer.outline`).
+
 ## Rendering in any order
 
 Everything between the notes and the WAV is cut into pieces that need nothing
@@ -77,7 +123,7 @@ One that changes the sound must be in the cache key of what it changes.
 ## Automation
 
 `automation.py` turns each automated knob into a `Curve`: its value every 10 ms, from
-points and easings or from the JavaScript `f(t)` that `curve-runner.js` runs. From there
+points and easings or from the JavaScript `f(t, now)` that `curve-runner.js` runs. From there
 on nobody needs to know which it was, and a setting is a number or a `Curve`:
 
 - the composer asks for settings at a bar (`Ctx.at`), so notes come out as if the knobs
@@ -207,6 +253,8 @@ address in `Host`, gets a 403. Keep that, since agents' tools write files.
   name in `takes.TEXTURE_KINDS`.
 - New button in the page: if it does more than set something, a tool in `tools.py` too.
 - New dial: one entry in `desk.py` (path must exist in schema).
+- New type of section: `schema.SECTION_TYPES`; new form: `schema.FORMS`, and the `Form` menu
+  in `desk.py`.
 - New toggle: a default in `schema.TOGGLES`, its text in `desk.TOGGLES`, and whatever
   reads `spec["toggles"]`.
 - New knob on a synth: one `param(...)` in the patch (docs/AUX.md).

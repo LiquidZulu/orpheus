@@ -181,8 +181,8 @@ const automation = {
     const used = this.lanes.map((l) => l.color);
     const item = this.knob(knob);
     const points = [0, desk.duration || +store.rest("duration")].map((at) => ({ at: +at.toFixed(3), value: rest, ease: "linear" }));
-    const code = `// t: seconds into the song. The result: ${item.label.toLowerCase()}, ${fmt(item.min)} to ${fmt(item.max)}\n`
-      + "const f = (t) => {\n  const wave = Math.sin(beat(t) / 16 * 2 * Math.PI) // once in 4 bars\n"
+    const code = `// t: seconds into the song; now: its beat, bar, section... The result: ${item.label.toLowerCase()}, ${fmt(item.min)} to ${fmt(item.max)}\n`
+      + "const f = (t, { bar, section }) => {\n  const wave = Math.sin(bar / 4 * 2 * Math.PI) // once in 4 bars\n"
       + "  return mix(min, max, 0.5 + 0.5 * wave)\n}\n";
     store.set("automation", [...this.lanes, {
       knob, muted: false, kind, points, code: kind === "code" ? code : "", name: this.title(knob),
@@ -503,11 +503,15 @@ function curveCanvas(knob) {
  * Under the lanes, for the automation that is open: its look, the point last
  * touched, or its code. */
 const EXAMPLES = {
-  "wave, once in 4 bars": "const f = (t) =>\n  mix(min, max, 0.5 + 0.5 * Math.sin(beat(t) / 16 * 2 * Math.PI))\n",
-  "duck on every beat": "const f = (t) => {\n  const since = beat(t) % 1 // 0 on the beat, almost 1 before the next\n  return mix(min, rest, clamp(since * 2, 0, 1))\n}\n",
+  "rise through every build": "const f = (t, { section }) =>\n  section.name === \"build\" ? mix(rest, max, section.progress ** 2) : rest\n",
+  "only in the peaks": "const f = (t, { section }) => (section.name === \"peak\" ? max : rest)\n",
+  "sweep up to a peak, in its last 4 bars before": "const f = (t, { section, next }) => {\n  if (next?.name !== \"peak\") return rest\n  const left = section.bars - section.bar // bars until it comes\n  return mix(max, rest, clamp(left / 4, 0, 1))\n}\n",
+  "with each section's energy": "const f = (t, { section }) => mix(min, max, section.energy)\n",
+  "wave, once in 4 bars": "const f = (t, { bar }) =>\n  mix(min, max, 0.5 + 0.5 * Math.sin(bar / 4 * 2 * Math.PI))\n",
+  "duck on every beat": "const f = (t, { beat }) => {\n  const since = beat % 1 // 0 on the beat, almost 1 before the next\n  return mix(min, rest, clamp(since * 2, 0, 1))\n}\n",
   "wander": "const f = (t) => rest + (max - min) * 0.2 * noise(t / 4)\n",
-  "climb to the end": "const f = (t) => mix(rest, max, (t / duration) ** 2)\n",
-  "steps, one a bar": "const steps = [0.2, 0.5, 0.3, 0.9]\nconst f = (t) =>\n  mix(min, max, steps[Math.floor(beat(t) / 4) % steps.length])\n",
+  "climb to the end": "const f = (t, { progress }) => mix(rest, max, progress ** 2)\n",
+  "steps, one a bar": "const steps = [0.2, 0.5, 0.3, 0.9]\nconst f = (t, { bar }) =>\n  mix(min, max, steps[Math.floor(bar) % steps.length])\n",
 };
 
 function automationEditor(knob) {
@@ -523,7 +527,7 @@ function automationEditor(knob) {
     return button;
   };
   const draw = choose("points", "draw", "a curve through points");
-  const write = choose("code", "code", "a function f(t), in JavaScript");
+  const write = choose("code", "code", "a function f(t, now), in JavaScript");
   const mute = el("button", { title: "muted, the knob goes back to where it was set" });
   mute.addEventListener("click", () => automation.change(knob, { muted: !lane().muted }));
   const gone = el("button", { textContent: "remove" });
@@ -567,7 +571,7 @@ function automationEditor(knob) {
 
   // ---- code
   const text = el("textarea", { spellcheck: false, rows: 9 });
-  text.setAttribute("aria-label", "f(t) in JavaScript");
+  text.setAttribute("aria-label", "f(t, now) in JavaScript");
   const wrong = el("div", { className: "wrong", role: "status" });
   let typing = null;
   const commit = () => {
@@ -594,13 +598,20 @@ function automationEditor(knob) {
   });
   const help = el("div", { className: "hint help" });
   const range = item ? `${fmt(item.min)} to ${fmt(item.max)}` : "";
-  help.innerHTML = "<p><code>f(t)</code> gets the seconds into the song and returns the knob's value, "
-    + `<b>${range}</b>. Outside of that it is held to the nearest end.</p>`
+  help.innerHTML = "<p><code>f(t, now)</code> gets the seconds into the song, and what is going on there. "
+    + `It returns the knob's value, <b>${range}</b>; outside of that it is held to the nearest end.</p>`
+    + "<p>Take what you need of <code>now</code>: <code>(t, { bar, section }) => …</code><br>"
+    + "<code>beat bar</code> so far: <code>beat % 1</code> is 0 on every beat<br>"
+    + "<code>progress</code> 0 to 1 through the song<br>"
+    + "<code>section.name</code> such as <code>\"peak\"</code>; <code>.nth</code> of that name, from 1, <code>.count</code> of them<br>"
+    + "<code>section.progress</code> 0 to 1 through it; <code>.t .beat .bar</code> since it began<br>"
+    + "<code>section.length .bars .start .end .index</code><br>"
+    + "<code>section.energy .tension .brightness</code> its mood<br>"
+    + "<code>next previous</code> sections, or null: <code>next?.name</code></p>"
     + "<p><code>min max rest</code> the knob's range, and where it was set<br>"
-    + "<code>beat(t)</code> beats so far: <code>beat(t) % 1</code> is 0 on every beat<br>"
-    + "<code>duration bpm</code> of the song<br>"
+    + "<code>duration bpm sections</code> of the song<br>"
     + "<code>mix(a, b, x)</code> from a to b as x goes 0 to 1<br>"
-    + "<code>clamp(x, lo, hi)</code><br>"
+    + "<code>clamp(x, lo, hi)</code>, <code>beat(t)</code> at any time<br>"
     + "<code>noise(x, seed)</code> wanders smoothly between -1 and 1, the same every time</p>";
 
   let shown = null;

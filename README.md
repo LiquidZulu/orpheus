@@ -85,9 +85,22 @@ the beat; with Shift, anywhere), right-click a line for how it gets from one poi
 the next, double-click a point to remove it. Turning an automated knob puts a point at
 the playhead. **M** mutes the lane, and the knob goes back to where you had set it.
 
-Switch a lane to *code* to write the curve as a JavaScript function instead: `f(t)`
-gets the seconds and returns the knob's value. The names it can use are listed beside
-it, `beat(t)` among them.
+Switch a lane to *code* to write the curve as a JavaScript function instead:
+`f(t, { bar, section })` gets the seconds, and the beat, bar, section and more at that moment, and
+returns the knob's value. What it can use is listed beside it. Going by section rather than
+seconds, a curve follows along when you drag the edges of sections.
+
+**Sections:** the song is as long as you set it, next to *song* above the tracks. Drag the
+edge between two sections on the timeline to give one more of it and the other less; the
+rest of the song stays as it is. An edge goes to the nearest whole phrase, or exactly where
+you let go with the *Sections end exactly where put* toggle, which also brings a menu for
+snapping to beats or bars (Ctrl: not). With **Shift** it is a ripple: only the section before the
+edge gets longer or shorter, by whole bars, and all after it move along just as they are, with the
+song's length following. The end of the song has an edge too. Right-click an edge to
+insert a section there; the others keep their music. Click a section's name for its own mood,
+and for what each part does in it: play or not, with another instrument, volume or pattern.
+*+ add a part* there gives the song another instrument, which stays silent in all other sections
+until you turn it on in them. Right-click the timeline to split or remove a section.
 
 **Names and colours:** right-click the box of a track or lane, or open it: name, colour
 and height are at the top.

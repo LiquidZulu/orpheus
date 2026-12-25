@@ -126,6 +126,49 @@ describe what defines the style.
 | `key.modes` | from: `major ionian minor aeolian dorian phrygian lydian mixolydian harmonic_minor melodic_minor`. Cue `tension` picks darker ones from this list |
 | `energy_curve` | `arc` (intro→build→peak→outro), `arc_break` (arc with a mid-piece breakdown and a returning peak: the electronic-score shape), `flat`, `rise`, `fall` |
 
+### Sections: when a form isn't enough
+
+`energy_curve` gives a song its sections. A cue that has to follow the script more
+closely can have its own instead, in its `overrides`:
+
+```json
+"sections": [
+  {"type": "intro", "share": 1},
+  {"type": "build", "share": 3},
+  {"type": "break", "share": 1, "energy": 0.2, "tension": 0.9, "brightness": 0.1},
+  {"type": "peak", "share": 3}
+]
+```
+
+- `type`: `intro`, `build`, `rise`, `peak`, `break`, `body`, `ease`, `calm`, `outro` or
+  `custom`. It
+  says how much of the cue's energy the section plays with (`peak` all, `break` half), and
+  sections of the same type share their chords and motif, like a chorus. A `custom` one plays
+  with all of it, and may have a `name`, which then counts instead of the type.
+- `share`: how much of the cue it lasts, against the others. They always fill `duration`.
+  Edges go to the nearest whole 4 bars (8 to 15 s, depending on tempo), so don't plan
+  sections shorter than that.
+- `energy`, `tension`, `brightness` (0..1): a mood of its own. Left out, it follows the cue's.
+- `parts`: what is different about a part here, such as
+  `{"melody": {"instrument": "flute", "octave": 6}, "drums": {"enabled": false}}`. It takes
+  `enabled` (true: plays whatever the energy; false: silent), `instrument` or `aux_patch`,
+  `gain`, `octave`, `pattern` (chords, bass, arp) and `style` (drums). What isn't there is as
+  in the song. A part that is off in the song can play in one section this way.
+- Instruments beyond the six parts: add a part to the cue's `parts`, under any name (a-z, 0-9,
+  `_`), with a `role` that says what it plays, one of `pad`, `chords`, `bass`, `arp`, `melody`,
+  `drums`, and settings like that part has. It is off unless a section turns it on (or it has
+  `"enabled": true`), and writes its own notes to the song's chords:
+
+  ```json
+  "parts": {"flute": {"role": "melody", "instrument": "flute"}},
+  "sections": [{"type": "intro", "share": 1},
+               {"type": "peak", "share": 3, "parts": {"flute": {"enabled": true}}}]
+  ```
+- `id`, `bars`, `written`, and the cue's `tempo.bpm`: the studio writes these, when someone
+  edits by ear. The music goes by them, so leave them as they are.
+
+Sections win over `energy_curve`. Leave them out unless the script asks for them.
+
 ### Harmony
 
 - `progressions`: a pool of roman-numeral progressions; one is picked per
@@ -141,7 +184,8 @@ describe what defines the style.
   section *name* gets a different progression from the pool (B, C, …)
   with this probability, and repeated names share theirs (two `peak`s =
   a returning chorus). Long sections also play AABA phrases (a rotated
-  variant on the third phrase). The melody writes a fresh motif for each
+  variant on the third phrase), and one with no room for all of its chords at the end plays
+  the last of them. The melody writes a fresh motif for each
   contrasting letter and the arp re-chooses its look per section. 0 = one
   loop for the whole cue (hypnotic); 0.7+ = clearly sectional. Because
   contrast draws from the pool, give 6-8 progressions, all in one dialect.
@@ -302,18 +346,43 @@ a song build.
 - `ease` is how it gets from that point to the *next*: `linear`, `smooth` (slow at
   both ends), `ease_in` (slow start), `ease_out` (slow end), `sharp_in`, `sharp_out`
   (the same, more so), `hold` (stays, then jumps).
-- `code` instead of `points`: JavaScript that defines `f(t)`, from seconds to the
-  setting's value. In scope: `min`, `max` (the knob's range), `rest` (the value set in
-  the doc), `duration`, `bpm`, `beat(t)` (beats so far), `mix(a, b, x)`,
+- `code` instead of `points`: JavaScript that defines `f(t, now)`, from seconds, and what is
+  going on there, to the setting's value: see below. In scope: `min`, `max` (the knob's range), `rest` (the value set in
+  the doc), `duration`, `bpm`, `beat(t)` (beats so far),
+  `sections` (all of them, in order), `mix(a, b, x)`,
   `clamp(x, lo, hi)`, `noise(x, seed)` (smooth, -1..1) and `Math`. No `Math.random`,
   no `Date`: a song comes out the same every time. Good for what repeats: ducking on
   the beat, slow waves.
+- `now` says where in the music that moment is. Take what is needed of it, and prefer it to
+  seconds: then the curve still fits when the length or the sections change.
+
+  ```js
+  // opens over each build, stays open in the peaks
+  const f = (t, { section }) =>
+    section.name === "build" ? mix(rest, max, section.progress) :
+    section.name === "peak" ? max : rest
+  ```
+
+  | | |
+  |---|---|
+  | `beat`, `bar` | so far, with fractions: `beat % 1` is 0 on every beat, `Math.floor(bar)` counts bars from 0 |
+  | `progress` | 0..1 through the cue |
+  | `section.name`, `.type` | `"intro"`, `"build"`, `"peak"` ...; only a custom section's name differs from its type |
+  | `section.nth`, `.count` | which of that name, from 1, and how many there are |
+  | `section.progress`, `.t`, `.beat`, `.bar` | 0..1 through it; seconds, beats and bars since it began |
+  | `section.length`, `.bars`, `.start`, `.end`, `.index` | in seconds, but `bars`; `index` from 0 |
+  | `section.energy`, `.tension`, `.brightness` | its mood, as set (automation not counted) |
+  | `next`, `previous` | the sections beside it, or `null`: `next?.name === "peak"` |
+
+  `next`, `previous` and `sections` have all of these but `progress`, `t`, `beat` and `bar`. Code for
+  `tempo.*` gets them as they would be if the tempo stayed.
 - `name`, `color` (`"#rrggbb"`) and `"muted": true` are for the person in the studio. A
   muted one leaves the setting where the doc has it.
 - What the composer decides, it decides for a note, bar or chord at a time: `density`,
   `octave`, `swing` and the like take effect from the next one. `energy` is still
   multiplied by the section's share, so use `"energy_curve": "flat"` when the curve
-  should be all there is. The key never moves; `tension` may change the mode from
+  should be all there is. A section with its own energy, tension or brightness ignores the
+  curve of that one. The key never moves; `tension` may change the mode from
   chord to chord.
 - `tempo.min` and `tempo.max`: move both to say exactly how fast. The song still ends
   on its length.

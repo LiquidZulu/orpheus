@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import backends, effects, gm, paths, schema, synth
-from .composer import drums, grid
+from .composer import drums, grid, parts
 
 
 def _slider(path: str, label: str, lo: float, hi: float, step: float,
@@ -57,7 +57,8 @@ def _entries(focus: str | None = None) -> dict:
     """The song's energy over time, and the level at which each part joins."""
     return {**_shape("arrangement", "Arrangement" if not focus else "When it plays",
                      energy=_slider("energy", "Energy", 0, 1, 0.01)),
-            "entries": [_slider(f"parts.{p}.activation", p, 0, 1, 0.01) for p in PARTS],
+            "entries": [_slider(f"parts.{p}.activation", p, 0, 1, 0.01)
+                        for p in dict.fromkeys([*PARTS, *([focus] if focus else [])])],
             "focus": focus}
 
 
@@ -66,7 +67,7 @@ SONG = [
         _shape("mood", "Energy and tension", energy=_slider("energy", "Energy", 0, 1, 0.01),
                tension=_slider("tension", "Tension", 0, 1, 0.01)),
         _slider("brightness", "Brightness", 0, 1, 0.01),
-        _slider("duration", "Duration (s)", 10, 600, 5, still="a song has one length"),
+        _slider("duration", "Length (s)", 10, 600, 1, still="a song has one length"),
         {"path": "seed", "label": "Cue seed", "type": "seed"},
         _select("energy_curve", "Form", ["arc", "arc_break", "flat", "rise", "fall"]),
         _entries(),
@@ -104,17 +105,30 @@ TOGGLES = [
            "elsewhere, so some hits change slightly, and a bass note that comes in together with "
            "a kick can be stronger or weaker.",
      "off": "Slower, with the silence rendered as well. Try it if a hit after a rest sounds thin."},
+    {"path": "toggles.exact_sections", "label": "Sections end exactly where put", "type": "switch",
+     "about": "Where a section's edge goes when you drag it on the timeline.",
+     "on": "Exactly there, to match a cut in the video, or at the nearest beat or bar: a menu for "
+           "that appears left of the timeline. The bars of a section still have to fit, so "
+           "its tempo is a little faster or slower than its neighbours': a few percent, more in "
+           "sections of only a few bars.",
+     "off": "The nearest end of a 4-bar phrase, where the music can change without a stumble. The "
+            "tempo stays even, but the edge can be up to 2 bars from where you let go."},
+    {"path": "toggles.plain_trims", "label": "Trim without a new ending", "type": "switch",
+     "about": "What happens to a section that you make shorter with Shift: a ripple. The others stay "
+              "as they are either way.",
+     "on": "It stops earlier, and what is left is just as it was. The chords may stop half-way "
+           "through, and there is no drum fill into the next section.",
+     "off": "Its last bars are written again, so that the chords lead on to the next section and the "
+            "drum fill comes in time. Usually only a bar or so changes."},
 ]
 
 # part -> how it plays: its own controls, before those every part has
 _PLAYING = {
     "pad": lambda p: [],
-    "chords": lambda p: [_select(f"{p}.pattern", "Pattern", [
-        "sustained", "stabs", "pulse", "arpeggio", "strum"])],
-    "bass": lambda p: [_select(f"{p}.pattern", "Pattern", [
-        "root", "root_fifth", "pulse", "walk", "arp"])],
+    "chords": lambda p: [_select(f"{p}.pattern", "Pattern", parts.PATTERNS["chords"])],
+    "bass": lambda p: [_select(f"{p}.pattern", "Pattern", parts.PATTERNS["bass"])],
     "arp": lambda p: [
-        _select(f"{p}.pattern", "Pattern", ["up", "down", "updown", "pedal", "skip", "random"]),
+        _select(f"{p}.pattern", "Pattern", parts.PATTERNS["arp"]),
         _select(f"{p}.rate", "Rate", ["8th", "16th"]),
         _slider(f"{p}.variation", "Variation", 0, 1, 0.05)],
     "melody": lambda p: [
@@ -139,11 +153,11 @@ _ROWS = ["kick", "kick_soft", "snare", "snare_soft", "clap", "rim", "hat_closed"
 
 def tracks(spec: dict) -> list[dict]:
     """Every part of a resolved spec."""
-    return [_track(name, spec) for name in PARTS]
+    return [_track(name, spec) for name in schema.played(spec)]
 
 
 def _track(name: str, spec: dict) -> dict:
-    part = spec["parts"][name]
+    part, role = spec["parts"][name], schema.role(spec, name)
     base = f"parts.{name}"
     patch = (backends.resolve_patch(str(part.get("aux_patch") or ""))
              if backends.aux_available() else None)
@@ -156,14 +170,16 @@ def _track(name: str, spec: dict) -> dict:
     pan = _slider(f"{base}.strip.pan", "Pan", -1, 1, 0.02)
     track = {
         "name": name,
+        "role": role,
+        "added": name not in PARTS,
         "look": part["look"],
         "enabled": bool(part.get("enabled")),
         "sound": patch.stem if patch else (
-            "GM kit" if name == "drums" else str(part.get("instrument", ""))),
-        "source": _source(name, base),
+            "GM kit" if role == "drums" else str(part.get("instrument", ""))),
+        "source": _source(role, base),
         "mix": [volume, pan],
         "groups": {
-            "Sound": [_source(name, base), {"type": "waveform", "part": name},
+            "Sound": [_source(role, base), {"type": "waveform", "part": name},
                       *(_pictured(knobs) if about else _pictured_soundfont(knobs))],
             "Channel": [
                 _eq(f"{base}.strip.eq", f"{base}.strip.low_cut_hz",
@@ -178,21 +194,21 @@ def _track(name: str, spec: dict) -> dict:
             "Effects": [{"type": "chain", "label": "Effects", "path": f"{base}.chain",
                          "most": effects.MAX_EFFECTS, "slow": effects.slow(
                              part["chain"], (spec["tempo"]["min"] + spec["tempo"]["max"]) / 2)}],
-            "Playing": _playing(name, base),
+            "Playing": _playing(name, role, base),
         },
     }
-    if name == "drums":
-        track["pattern"] = _pattern(part, spec, about)
+    if role == "drums":
+        track["pattern"] = _pattern(name, spec, about)
     return track
 
 
-def _source(name: str, base: str) -> dict:
+def _source(role: str, base: str) -> dict:
     """One menu for what a part sounds like: a synth, which is its `aux_patch`,
     or else its `instrument`."""
     patches = (sorted(p.stem for p in backends.patch_dir().glob("*.js"))
                if backends.aux_available() else [])
     return {"type": "sound", "label": "Sound", "path": f"{base}.aux_patch",
-            "instrument": None if name == "drums" else f"{base}.instrument",
+            "instrument": None if role == "drums" else f"{base}.instrument",
             "patches": patches}
 
 
@@ -206,6 +222,34 @@ def _patch_knobs(base: str, about: dict) -> list[dict]:
             default=p["default"], **({"curve": 3} if wide else {}),
             **({} if p["moves"] else {"still": "it changes how this synth is built"})))
     return items
+
+
+def _sections(spec: dict) -> dict[str, dict]:
+    """What the song is made of, and each section's settings."""
+    out = {"sections": {"path": "sections", "type": "sections", "label": "Sections",
+                        "roles": schema.roles(spec)}}
+    for i, _ in enumerate(schema.sections(spec)):
+        base, still = f"sections.{i}", {"still": "it is for the whole section: automate the song's"}
+        for control in (
+                {**_select(f"{base}.type", "Type", list(schema.SECTION_TYPES))},
+                _slider(f"{base}.share", "Share of the song, against the others'", 1e-4, 1e4, 0, **still),
+                _slider(f"{base}.bars", "Bars it lasts; to set it is a ripple: all after it move along, "
+                        "the song's length follows", 1, 2000, 1, optional=True,
+                        unit="null: by its share", **still),
+                *(_slider(f"{base}.{mood}", f"Its own {mood}", 0, 1, 0.01, optional=True,
+                          unit="null: the song's", **still) for mood in schema.MOODS)):
+            out[control["path"]] = control
+        out[f"{base}.parts"] = {
+            "path": f"{base}.parts", "type": "section_parts", "optional": True,
+            "roles": schema.roles(spec),
+            "label": 'What is different here, by part: {"melody": {"instrument": "flute", "octave": 6}, '
+                     '"drums": {"enabled": false}}. Takes ' + ", ".join(schema.SECTION_PART)}
+    return out
+
+
+def role_setting(name: str) -> dict:
+    """What an added part plays like. To give one to a new name adds a part."""
+    return _select(f"parts.{name}.role", 'What it plays like; "" removes the part', ["", *PARTS])
 
 
 def settings(spec: dict) -> dict[str, dict]:
@@ -238,21 +282,27 @@ def settings(spec: dict) -> dict[str, dict]:
                     for name, knob in item["band"].items():
                         out[f"{path}.{name}"] = {**knob, "path": f"{path}.{name}"}
             elif kind == "chain":
-                out[item["path"]] = item
+                out[item["path"]] = {**item, "parts": schema.played(spec)}
                 for i, effect in enumerate(_at(spec, item["path"]) or []):
                     path = f"{item['path']}.{i}"
                     out[f"{path}.off"] = {"path": f"{path}.off", "type": "switch", "label": "Off"}
                     for s in effects.EFFECTS[effect["type"]].settings:
                         control = _effect_control(s, f"{path}.{s.name}")
                         if isinstance(s, effects.Part):  # not to itself
-                            control["options"] = [p for p in PARTS if p != item["path"].split(".")[1]]
+                            control["options"] = [p for p in schema.played(spec) if p != item["path"].split(".")[1]]
                         out[control["path"]] = control
             else:
                 look(list(item.values()))
 
     look([SONG, TOGGLES])
+    out |= _sections(spec)
+    out["tempo.bpm"] = _slider("tempo.bpm", "Tempo that ripples hold", 30, 260, 0, optional=True,
+                               unit="null: by tempo.min, tempo.max and the energy",
+                               still="automate tempo.min and tempo.max")
     for track in tracks(spec):
         base = f"parts.{track['name']}"
+        if track["added"]:
+            out[f"{base}.role"] = role_setting(track["name"])
         out[f"{base}.enabled"] = {"path": f"{base}.enabled", "type": "switch", "label": "Plays"}
         look(track["groups"])
         if "pattern" in track:
@@ -303,7 +353,7 @@ def value(spec: dict, cue: dict, setting: dict) -> object:
     path = setting["path"]
     if path in schema.MACROS:
         return cue[path]
-    found = _at(spec, path)
+    found = _at({**spec, "sections": schema.sections(spec)}, path)
     if setting["type"] == "switch":
         return bool(found)
     if setting["type"] == "slider" and not isinstance(found, (int, float)):
@@ -368,10 +418,10 @@ def _soundfont_knobs(base: str) -> list[dict]:
                     default=k.default, unit=_UNITS.get(k.name, "")) for k in synth.KNOBS]
 
 
-def _playing(name: str, base: str) -> list[dict]:
-    items = _PLAYING[name](base)
-    if name != "drums":
-        reach = _REACH.get(name)
+def _playing(name: str, role: str, base: str) -> list[dict]:
+    items = _PLAYING[role](base)
+    if role != "drums":
+        reach = _REACH.get(role)
         octave = _slider(f"{base}.octave", "Octave", 0, 8, 1)
         items.append({
             **(_shape("register", "Register", octave=octave, reach=_slider(
@@ -379,26 +429,41 @@ def _playing(name: str, base: str) -> list[dict]:
                else _shape("register", "Register", octave=octave)),
             "part": name, "both_ways": bool(reach and reach[3])})
         items.append(_slider(f"{base}.velocity", "Velocity", 1, 127, 1))
-    if name != "pad":
+    if role != "pad":
         items.append(_slider(f"{base}.humanize", "Humanize", 0, 0.1, 0.002, look="humanize"))
     items.append(_entries(name))
     return items
 
 
-def _pattern(part: dict, spec: dict, about: dict | None) -> dict:
+def _pattern(name: str, spec: dict, about: dict | None) -> dict:
     """The drum grid: what is drawn, or what the style plays, to draw on."""
+    part = spec["parts"][name]
     drawn = part.get("grid")
     heard = about["keys"] if about else None
     return {
-        "path": "parts.drums.grid",
+        "path": f"parts.{name}.grid",
         "drawn": bool(drawn),
         "grid": grid.write(grid.parse(drawn)) if drawn else drums.style_grid(
-            str(part.get("style", "")), drums.scaled_intensity(spec)),
+            str(part.get("style", "")), drums.scaled_intensity(spec, name)),
         "steps": grid.STEPS,
         "max_bars": grid.MAX_BARS,
         "rows": [{"drum": d, "label": d.replace("_", " "),
                   "heard": heard is None or gm.DRUMS[d] in heard} for d in _ROWS],
     }
+
+
+def patches() -> list[dict]:
+    """The installed patches, and whether each is a drum kit."""
+    if not backends.aux_available():
+        return []
+    out = []
+    for patch in sorted(backends.patch_dir().glob("*.js")):
+        try:
+            kit = backends.describe_patch(patch)["keys"] is not None
+        except Exception:  # it says so where it is used
+            kit = False
+        out.append({"name": patch.stem, "kit": kit})
+    return out
 
 
 def catalog_text() -> str:

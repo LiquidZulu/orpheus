@@ -9,7 +9,7 @@ A `grid` in the part (grid.py) replaces the style's template.
 
 from __future__ import annotations
 
-from .. import gm, rng, schema
+from .. import gm, schema
 from ..midi import Note
 from . import grid as grid_mod
 from .parts import BEATS_PER_BAR, Ctx, _active
@@ -101,34 +101,37 @@ def style_grid(style: str, intensity: float) -> dict[str, str]:
     return grid_mod.write(rows)
 
 
-def scaled_intensity(spec: dict) -> float:
+def scaled_intensity(spec: dict, name: str = "drums") -> float:
     """The intensity dial after the cue's energy has had its say."""
-    return min(1.0, float(spec["parts"]["drums"].get("intensity", 0.7))
+    return min(1.0, float(spec["parts"][name].get("intensity", 0.7))
                * schema.drum_scale(spec["_derived"]["energy"]))
 
 
-def gen_drums(ctx: Ctx) -> list[Note]:
-    part = ctx.spec["parts"]["drums"]
-    style = str(part.get("style", "lofi_hiphop"))
-    template = _STYLES.get(style)
-    if template is None:
-        template = _STYLES["lofi_hiphop"]
-    drawn = _drawn_bars(part.get("grid"))
+def gen_drums(ctx: Ctx, name: str = "drums") -> list[Note]:
+    part = ctx.spec["parts"][name]
+    grid = _drawn_bars(part.get("grid"))
     base_vel = float(part.get("velocity", 100)) if "velocity" in part else 100.0
-    r = rng.stream(*ctx.base_labels, "drums")
     notes: list[Note] = []
 
     last_bar = ctx.bars - 1
     for bar in range(ctx.bars):
-        if not _active(ctx, "drums", bar):
+        if not _active(ctx, name, bar):
             continue
-        energy = ctx.at("energy", bar, ctx.spec["_derived"]["energy"])
-        intensity = min(1.0, ctx.part("drums", "intensity", bar, 0.7) * schema.drum_scale(energy))
+        r = ctx.stream(bar, name)
+        section, local = ctx.section_at(bar), ctx.local(bar)
+        style = ctx.choice(name, "style", bar, "lofi_hiphop")
+        # a section with a style of its own does not want the song's drawing
+        drawn = [] if section.part(name, "style") else grid
+        if style == "none" and not drawn:
+            continue
+        template = _STYLES.get(style, _STYLES["lofi_hiphop"])
+        energy = ctx.mood_at("energy", bar)
+        intensity = min(1.0, ctx.part(name, "intensity", bar, 0.7) * schema.drum_scale(energy))
         eff = min(1.0, intensity * (0.7 + 0.3 * (ctx.energy_at(bar) / max(energy, 1e-6))))
         b0 = bar * BEATS_PER_BAR
 
-        is_fill_bar = (bar % 8 == 7 or bar == last_bar - 1) and r.random() < ctx.part("drums", "fills", bar, 0.4)
-        phrase_start = bar % 8 == 0 and bar != 0
+        is_fill_bar = (local % 8 == 7 or local == section.written - 1 or bar == last_bar - 1) and r.random() < ctx.part(name, "fills", bar, 0.4)
+        phrase_start = local % 8 == 0 and bar != 0
 
         if bar == last_bar:
             # ending: single hit on the downbeat
@@ -137,7 +140,7 @@ def gen_drums(ctx: Ctx) -> list[Note]:
                 notes.append(Note(b0, 2.0, gm.DRUMS["crash"], round(base_vel * 0.6)))
             break
 
-        for inst, beat, vel, weight in drawn[bar % len(drawn)] if drawn else template:
+        for inst, beat, vel, weight in drawn[local % len(drawn)] if drawn else template:
             if weight > eff:
                 continue
             if is_fill_bar and beat >= 3.0 and inst.startswith(("hat", "shaker")):

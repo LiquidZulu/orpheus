@@ -50,7 +50,11 @@ const remote = {
       draft = await api("/api/draft", { video, cue, set, unset, page: this.id });
     } catch { /* it goes along when the server is back: `catchUp` */ }
     this.sending = false;
-    if (draft) this.take(draft);
+    if (draft) {
+      // it has these now, also if they were changed back here since
+      if (song === edits.song) this.synced = this.merge(this.synced, { set, unset });
+      this.take(draft);
+    }
     if (draft || song !== edits.song) this.push();
   },
 
@@ -69,7 +73,8 @@ const remote = {
       if (event.by !== this.id && event.draft.song === edits.song) this.whenFree(() => this.reread());
       return;
     }
-    this.take(event.draft, event.note);
+    // what it did itself comes with the answer to `push`, which knows what that was
+    if (event.by !== this.id) this.take(event.draft, event.note);
   },
 
   /* A drag is not to be changed under the hand. */

@@ -22,8 +22,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import automation, backends, cache, kernel, paths, schema, synth
-from .automation import Automation, Curve, Setting
-from .composer import Clock, compose, plan
+from .automation import STEP, Automation, Curve, Setting
+from .composer import Clock, Section, compose, plan
 from .constants import SR
 from .hashing import digest
 from .scheduler import Scheduler, Task
@@ -41,6 +41,7 @@ CHUNK_LIMITS = (0.5, 30.0)
 PIECE_S = 6
 TAIL_S = 2  # reverb rings out this long past the music
 SETTLE_S = 2.0  # for the compressor and filters, at the start of a block
+GLIDE_S = 0.1  # from one section's brightness or volume to the next
 MARGIN_FRAMES = 128  # what a block hears past its edges (block.rs MARGIN)
 
 
@@ -70,31 +71,40 @@ class Take:
         self.set_playhead(0.0)
 
         self._stems = []
+        marks = tuple(round(clock.seconds(s.start_bar * 4) * SR) for s in comp.sections[1:])
         for stem in comp.stems:
-            part = spec["parts"].get(stem.name, {})
+            part = spec["parts"][stem.part]
+            usual = stem.name == stem.part
+            if not usual:  # the song's knobs are for the song's synth
+                part = {**part, "aux_patch": stem.sound[0], "instrument": stem.sound[1], "synth": {}}
             patch = _patch_for(stem.name, part, warnings)
             # meant for the patch, so not for the soundfont standing in for it
             knobs = {} if part.get("aux_patch") and not patch else part["synth"]
             _check_knobs(stem.name, knobs, patch, warnings)
-            knobs = {**knobs, **curves.under(f"parts.{stem.name}.synth")}
-            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, sf2,
+            if usual:
+                knobs = {**knobs, **curves.under(f"parts.{stem.name}.synth")}
+            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, marks, sf2,
                         {} if patch else knobs)
             self._stems.append(
                 AuxStem(scheduler, stem, comp.bpm, cue["duration"],
-                        self.frames + MARGIN_FRAMES, patch, gm,
+                        self.frames + MARGIN_FRAMES, marks, patch, gm,
                         backends.patch_settings(patch, knobs),
                         spec["toggles"]["skip_aux_silence"])
                 if patch else gm)
-        by_name = {s.stem.name: s for s in self._stems}
+        # what an effect that listens to a part hears: its usual sound, if it has that
+        by_part = {s.stem.part: s for s in reversed(self._stems)}
+        by_part.update({s.stem.part: s for s in self._stems if s.stem.name == s.stem.part})
         self.tracks = {
-            name: Track(s, spec["parts"][name]["strip"], spec["parts"][name]["chain"], by_name,
+            s.stem.name: Track(s, spec["parts"][s.stem.part]["strip"], spec["parts"][s.stem.part]["chain"], by_part,
                         curves, clock, self.frames + MARGIN_FRAMES, self.end, piece_s)
-            for name, s in by_name.items()}
-        self._audible = [t for name, t in self.tracks.items() if not solo or name in solo]
+            for s in self._stems}
+        self._audible = [t for t in self.tracks.values() if not solo or t.part in solo]
 
-        self._gains = {s.stem.name: curves.get(f"parts.{s.stem.name}.gain", s.stem.gain)
-                       for s in self._stems}
-        self._mix = _mix_params(spec, clock, curves)
+        self._gains = {s.stem.name: _by_section(
+            curves.get(f"parts.{s.stem.part}.gain", s.stem.gain),
+            [sec.part(s.stem.part, "gain") for sec in comp.sections], comp.sections, clock, self.end)
+            for s in self._stems}
+        self._mix = _mix_params(spec, clock, curves, comp.sections, self.end)
         self._eq = curves.eq("fx.master.eq", spec["fx"]["master"]["eq"])
         tex = spec["parts"]["texture"]
         self._texture_gain = curves.get("parts.texture.gain", float(tex.get("gain", 0.18)))
@@ -130,6 +140,7 @@ class Take:
             "cue": cue_id,
             "duration": cue["duration"],
             "bpm": comp.bpm,
+            "steady_bpm": clock.steady,
             "key": f"{comp.key_root} {comp.mode}",
             "progression": comp.progression,
             "form": comp.form,
@@ -138,9 +149,12 @@ class Take:
             "curves": {knob: c.seen() for knob, c in curves.written.items()},
             "curve_errors": curves.errors,
             "sections": [{"name": s.name, "start_bar": s.start_bar,
-                          "bars": s.bars, "mult": s.mult, "letter": s.letter}
+                          "bars": s.bars, "mult": s.mult, "letter": s.letter,
+                          "index": s.index, "entry": s.entry}
                          for s in comp.sections],
+            "made_of": schema.sections(spec),
             "stems": {s.stem.name: {
+                "part": s.stem.part,
                 "notes": len(s.stem.notes), "gain": s.stem.gain,
                 "program": s.stem.program, "backend": s.backend}
                 for s in self._stems},
@@ -217,7 +231,7 @@ class Take:
             gain = gain.map(lambda g: g * level) if isinstance(gain, Curve) else gain * level
             texture = (self._texture.target, automation.argument(gain, lo, hi))
         return dict(
-            channels=[(automation.argument(self._gains[t.name], lo, hi), t.name in PUMP_TARGETS,
+            channels=[(automation.argument(self._gains[t.name], lo, hi), t.role in PUMP_TARGETS,
                        [t.audio(k) for k in t.overlapping(lo, hi)])
                       for t in self._audible],
             texture=texture, eq=[automation.arguments(b, lo, hi) for b in self._eq],
@@ -304,9 +318,12 @@ class Take:
 
     def notes(self) -> dict[str, list[list[float]]]:
         """Each part's notes as [start, length, pitch, velocity], in seconds."""
-        return {s.stem.name: [[round(on / SR, 3), round((off - on) / SR, 3), pitch, vel]
-                              for on, off, pitch, vel in s.notes]
-                for s in self._stems}
+        out: dict[str, list[list[float]]] = {}
+        for s in self._stems:
+            out.setdefault(s.stem.part, []).extend(
+                [round(on / SR, 3), round((off - on) / SR, 3), pitch, vel]
+                for on, off, pitch, vel in s.notes)
+        return out
 
     def folders(self) -> list[Path]:
         """Everything in the cache this take is made of."""
@@ -428,7 +445,32 @@ def _patch_for(name: str, part: dict, warnings: list[str]) -> Path | None:
     return None
 
 
-def _mix_params(spec: dict, clock: Clock, curves: Automation) -> dict[str, Setting]:
+def _by_section(song: Setting, owns: list[float | None], sections: list[Section], clock: Clock,
+                end: int) -> Setting:
+    """The song's setting, but for sections with their own. It gets there right before
+    the section begins."""
+    if all(own is None for own in owns):
+        return song
+    starts = [clock.seconds(s.start_bar * 4) for s in sections]
+
+    def of(k: int, t: float) -> float:
+        own = owns[k]
+        return own if own is not None else song.at(t) if isinstance(song, Curve) else song
+
+    samples, k = [], 0
+    for i in range(end // STEP + TAIL_S * SR // STEP + 2):
+        t = i * STEP / SR
+        while k < len(starts) - 1 and t >= starts[k + 1]:
+            k += 1
+        value = of(k, t)
+        if k < len(starts) - 1 and (left := starts[k + 1] - t) < GLIDE_S:
+            value += (of(k + 1, t) - value) * (1 - left / GLIDE_S)
+        samples.append(value)
+    return Curve(samples)
+
+
+def _mix_params(spec: dict, clock: Clock, curves: Automation, sections: list[Section],
+                end: int) -> dict[str, Setting]:
     fx = spec["fx"]["master"]
     out = curves.over("fx.master", {k: float(fx.get(k, rest)) for k, rest in (
         ("pump", 0.0), ("saturation", 0.0), ("wow_flutter", 0.0), ("highpass_hz", 35),
@@ -437,7 +479,9 @@ def _mix_params(spec: dict, clock: Clock, curves: Automation) -> dict[str, Setti
     def lowpass(hz: float, brightness: float) -> float:
         return min(20000.0, max(500.0, hz * schema.lowpass_scale(brightness)))
 
-    hz, brightness = out["lowpass_hz"], curves.get("brightness", spec["_derived"]["brightness"])
+    hz, brightness = out["lowpass_hz"], _by_section(
+        curves.get("brightness", spec["_derived"]["brightness"]),
+        [s.own("brightness") for s in sections], sections, clock, end)
     out["lowpass_hz"] = (hz.map(lowpass, brightness) if isinstance(hz, Curve) else
                          brightness.map(lambda b: lowpass(hz, b)) if isinstance(brightness, Curve)
                          else lowpass(hz, brightness))

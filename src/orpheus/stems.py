@@ -23,6 +23,7 @@ from .schema import STRIP
 
 SECTION_S = 6
 FADE_FRAMES = 440  # overlap of neighbouring sections (block.rs SECTION_FADE)
+MARK_REACH_S = 0.25  # the same where a section of the song begins
 CUT_REACH_S = 2  # how far a cut may move to avoid sounding notes
 
 RELEASE_S = 8  # how long a note may ring after its end
@@ -38,14 +39,16 @@ class SectionedStem:
     """What both kinds share: where the cuts are, and how loud each part of
     the song should be, judging by the notes."""
 
-    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int):
+    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, marks: tuple[int, ...]):
+        """`marks`: the frames where sections of the song begin. Stems are cut anew from
+        each, so that one that moves is still cut in the same places."""
         self.scheduler, self.stem, self.bpm = scheduler, stem, bpm
         beat = SR * 60 / bpm
         self.notes: list[synth.Note] = [
             (round(n.start * beat), round((n.start + n.dur) * beat),
              n.pitch, min(127, max(1, int(n.vel))))
             for n in stem.notes if 0 <= n.pitch <= 127]
-        cuts = [0, *_cuts(tuple(self.notes), frames), frames]
+        cuts = [0, *_cuts(tuple(self.notes), frames, marks), frames]
         # [first frame, last frame), each reaching half a fade into its neighbours
         self.spans = [(max(0, a - FADE_FRAMES // 2), b + FADE_FRAMES // 2)
                       for a, b in zip(cuts, cuts[1:])]
@@ -83,13 +86,13 @@ class GmStem(SectionedStem):
     backend = "fluidsynth"
     trim = 1.0
 
-    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, sf2: Path,
-                 knobs: dict):
-        super().__init__(scheduler, stem, bpm, frames)
+    def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, marks: tuple[int, ...],
+                 sf2: Path, knobs: dict):
+        super().__init__(scheduler, stem, bpm, frames, marks)
         self._sf2 = sf2
         self._generators = synth.generators(knobs)
         self._moving = synth.moving(knobs)
-        self.key = digest(paths.ENGINE_VERSION, "gm", json.dumps(self.notes), frames,
+        self.key = digest(paths.ENGINE_VERSION, "gm", json.dumps(self.notes), frames, marks,
                           stem.program, stem.channel, sf2, synth.GAIN,
                           self._generators, *((g, scale, c.key) for g, scale, c in self._moving))
         self.plan()
@@ -150,14 +153,14 @@ class AuxStem(SectionedStem):
     backend = "aux"
 
     def __init__(self, scheduler: Scheduler, stem, bpm: float, duration: float,
-                 frames: int, patch: Path, gm: GmStem, knobs: dict,
+                 frames: int, marks: tuple[int, ...], patch: Path, gm: GmStem, knobs: dict,
                  skip_silence: bool = True):
         """`skip_silence`: start a section at its first note, if nothing can be
         heard before that. Phases and noise then start elsewhere."""
-        super().__init__(scheduler, stem, bpm, frames)
+        super().__init__(scheduler, stem, bpm, frames, marks)
         self._gm = gm
         self._skip_silence = skip_silence
-        self._as_written = AuxStem(scheduler, stem, bpm, duration, frames, patch,
+        self._as_written = AuxStem(scheduler, stem, bpm, duration, frames, marks, patch,
                                    gm, {}, skip_silence) if knobs else self
         self._job = backends.build_job(patch.stem, stem.notes, bpm, duration_s=duration,
                                        tail_s=4.0, is_drums=stem.is_drums,
@@ -246,13 +249,17 @@ class AuxStem(SectionedStem):
 
 
 @lru_cache(maxsize=256)  # most dials leave the notes alone
-def _cuts(notes: tuple[synth.Note, ...], frames: int) -> tuple[int, ...]:
-    """Where to cut a stem: near every 6 s, where the fewest notes are
+def _cuts(notes: tuple[synth.Note, ...], frames: int, marks: tuple[int, ...]) -> tuple[int, ...]:
+    """Where to cut a stem: at the marks, and near every 6 s from there, where the fewest notes are
     sounding, just before one starts if possible. A cut through a held aux
     note would crossfade two different phases of it."""
     cuts = []
-    reach = CUT_REACH_S * SR
-    for at in range(SECTION_S * SR, frames - SECTION_S * SR // 2, SECTION_S * SR):
+    spots_at = []
+    for a, b in zip((0, *marks), (*marks, frames)):
+        spots_at += [(a, int(MARK_REACH_S * SR))] if a else []
+        spots_at += [(at, CUT_REACH_S * SR) for at in range(
+            a + SECTION_S * SR, b - SECTION_S * SR // 2, SECTION_S * SR)]
+    for at, reach in spots_at:
         near = [(a, b) for a, b, *_ in notes if a < at + reach and b > at - reach]
         spots = [at, *(a - FADE_FRAMES for a, _ in near if abs(a - at) < reach)]
         cuts.append(min(set(spots), key=lambda c: (
@@ -286,8 +293,8 @@ class Track:
         """`stems`: all of the song's by name, for the effects that listen to
         another one. They hear it dry, or two could wait for each other."""
         self.source = stem
-        self.name = stem.stem.name
-        path = f"parts.{self.name}"
+        self.name, self.part, self.role = stem.stem.name, stem.stem.part, stem.stem.role
+        path = f"parts.{self.part}"
         reverb = self._reverb = curves.get(f"{path}.reverb", stem.stem.reverb)
         self._frames = frames
         self._size = piece_s * SR

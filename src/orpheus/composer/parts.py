@@ -9,6 +9,11 @@ from .. import rng, theory
 from ..midi import Note
 
 BEATS_PER_BAR = 4
+PATTERNS = {
+    "chords": ["sustained", "stabs", "pulse", "arpeggio", "strum"],
+    "bass": ["root", "root_fifth", "pulse", "walk", "arp"],
+    "arp": ["up", "down", "updown", "pedal", "skip", "random"],
+}
 
 
 @dataclass
@@ -22,12 +27,29 @@ class Ctx:
     at: Callable  # (path, bar, rest): where a setting is by then
     base_labels: tuple
     chord_at: Callable
+    chord_in: Callable  # (bar, on): so many bars on in the same section, however long that is
     energy_at: Callable
     swing_time: Callable
-    section_at: Callable | None = None
+    mood_at: Callable  # (energy, tension or brightness; bar)
+    section_at: Callable
+
+    def choice(self, pname: str, key: str, bar: int, default: str) -> str:
+        """The same for one that is no number."""
+        own = self.section_at(bar).part(pname, key)
+        return str(own if own is not None else self.spec["parts"][pname].get(key, default))
+
+    def local(self, bar: int) -> int:
+        """The same bar, counted from the start of its section."""
+        return bar - self.section_at(bar).start_bar
+
+    def stream(self, bar: int, *labels: object):
+        """The random stream of one bar, wherever its section begins."""
+        return rng.stream(*self.base_labels, *labels, self.section_at(bar).key, self.local(bar))
 
     def part(self, pname: str, key: str, bar: float, default: float) -> float:
-        """Where a part's setting is by a bar."""
+        """Where a part's setting is by a bar: the section's own, or the song's."""
+        if (own := self.section_at(int(bar)).part(pname, key)) is not None:
+            return float(own)
         rest = float(self.spec["parts"][pname].get(key, default))
         return self.at(f"parts.{pname}.{key}", bar, rest)
 
@@ -36,7 +58,11 @@ class Ctx:
 
 
 def _active(ctx: Ctx, pname: str, bar: int) -> bool:
-    return ctx.energy_at(bar) >= ctx.part(pname, "activation", bar, 0.0)
+    own = ctx.section_at(bar).part(pname, "enabled")
+    if own is not None:
+        return bool(own)
+    return bool(ctx.spec["parts"][pname].get("enabled")) and (
+        ctx.energy_at(bar) >= ctx.part(pname, "activation", bar, 0.0))
 
 
 def _vel(ctx: Ctx, pname: str, bar: int) -> int:
@@ -46,44 +72,46 @@ def _vel(ctx: Ctx, pname: str, bar: int) -> int:
     return min(127, max(1, round(base * scale)))
 
 
-def gen_pad(ctx: Ctx) -> list[Note]:
+def gen_pad(ctx: Ctx, name: str = "pad") -> list[Note]:
     """Sustained chord bed, one voicing per chord slot."""
     notes: list[Note] = []
     prev: list[int] | None = None
     for idx, (start_bar, chord) in enumerate(ctx.timeline):
         end_bar = (ctx.timeline[idx + 1][0]
                    if idx + 1 < len(ctx.timeline) else ctx.bars)
-        if not _active(ctx, "pad", start_bar):
+        if not _active(ctx, name, start_bar):
             prev = None
             continue
-        voiced = theory.voice_chord(chord, ctx.whole("pad", "octave", start_bar, 3), "open", prev)
+        if ctx.local(start_bar) == 0:
+            prev = None  # a section sounds the same whatever comes before
+        voiced = theory.voice_chord(chord, ctx.whole(name, "octave", start_bar, 3), "open", prev)
         prev = voiced
         start = start_bar * BEATS_PER_BAR
         dur = (end_bar - start_bar) * BEATS_PER_BAR
-        v = _vel(ctx, "pad", start_bar)
+        v = _vel(ctx, name, start_bar)
         for p in voiced:
             notes.append(Note(start, dur - 0.05, p, v))
     return notes
 
 
-def gen_chords(ctx: Ctx) -> list[Note]:
-    part = ctx.spec["parts"]["chords"]
-    pattern = str(part.get("pattern", "sustained"))
+def gen_chords(ctx: Ctx, name: str = "chords") -> list[Note]:
     voicing = str(ctx.spec["harmony"].get("voicing", "close"))
-    r = rng.stream(*ctx.base_labels, "chords")
     notes: list[Note] = []
     prev: list[int] | None = None
 
     for idx, (start_bar, chord) in enumerate(ctx.timeline):
         end_bar = (ctx.timeline[idx + 1][0]
                    if idx + 1 < len(ctx.timeline) else ctx.bars)
-        if not _active(ctx, "chords", start_bar):
+        if not _active(ctx, name, start_bar):
             prev = None
             continue
-        octave = ctx.whole("chords", "octave", start_bar, 4)
+        if ctx.local(start_bar) == 0:
+            prev = None
+        pattern = ctx.choice(name, "pattern", start_bar, "sustained")
+        octave = ctx.whole(name, "octave", start_bar, 4)
         voiced = theory.voice_chord(chord, octave, voicing, prev)
         prev = voiced
-        v = _vel(ctx, "chords", start_bar)
+        v = _vel(ctx, name, start_bar)
         s0 = start_bar * BEATS_PER_BAR
         span = (end_bar - start_bar) * BEATS_PER_BAR
 
@@ -93,6 +121,7 @@ def gen_chords(ctx: Ctx) -> list[Note]:
         elif pattern == "stabs":
             # push on the and-of-2 and and-of-4, classic comp
             for bar in range(start_bar, end_bar):
+                r = ctx.stream(bar, name)
                 for off in (1.5, 3.5):
                     if r.random() < 0.85:
                         t = ctx.swing_time(bar * BEATS_PER_BAR + off)
@@ -125,28 +154,27 @@ def gen_chords(ctx: Ctx) -> list[Note]:
     return notes
 
 
-def gen_bass(ctx: Ctx) -> list[Note]:
-    part = ctx.spec["parts"]["bass"]
-    pattern = str(part.get("pattern", "root"))
-    r = rng.stream(*ctx.base_labels, "bass")
+def gen_bass(ctx: Ctx, name: str = "bass") -> list[Note]:
     notes: list[Note] = []
 
     def root_pitch(chord: theory.Chord, bar: int) -> int:
-        return 12 * (ctx.whole("bass", "octave", bar, 2) + 1) + chord.root_pc
+        return 12 * (ctx.whole(name, "octave", bar, 2) + 1) + chord.root_pc
 
     for idx, (start_bar, chord) in enumerate(ctx.timeline):
         end_bar = (ctx.timeline[idx + 1][0]
                    if idx + 1 < len(ctx.timeline) else ctx.bars)
-        if not _active(ctx, "bass", start_bar):
+        if not _active(ctx, name, start_bar):
             continue
         nxt = (ctx.timeline[idx + 1][1]
                if idx + 1 < len(ctx.timeline) else chord)
+        pattern = ctx.choice(name, "pattern", start_bar, "root")
         root = root_pitch(chord, start_bar)
         scale = theory.scale_pitches(ctx.root_pc, ctx.mode_at(start_bar), 24, 60)
         fifth = root + (chord.intervals[2] if len(chord.intervals) > 2 else 7)
-        v = _vel(ctx, "bass", start_bar)
+        v = _vel(ctx, name, start_bar)
 
         for bar in range(start_bar, end_bar):
+            r = ctx.stream(bar, name)
             b0 = bar * BEATS_PER_BAR
             if pattern == "root":
                 notes.append(Note(b0, BEATS_PER_BAR - 0.1, root, v))
@@ -211,15 +239,14 @@ def _arp_seq(pool: list[int], pattern: str) -> list[int]:
     return pool  # up
 
 
-def gen_arp(ctx: Ctx) -> list[Note]:
+def gen_arp(ctx: Ctx, name: str = "arp") -> list[Note]:
     """Arpeggiator. With `variation` > 0 each section gets its own
     character: pattern, register and a rhythmic gate are re-chosen per
     section (seeded), and phrase ends take a breath. variation 0 = the
     classic fixed arp."""
-    part = ctx.spec["parts"]["arp"]
+    part = ctx.spec["parts"][name]
     rate = 0.5 if str(part.get("rate", "8th")) == "8th" else 0.25
     pattern = str(part.get("pattern", "updown"))
-    r = rng.stream(*ctx.base_labels, "arp")
     notes: list[Note] = []
 
     looks: dict[tuple, tuple[str, int, list[int] | None]] = {}
@@ -227,11 +254,11 @@ def gen_arp(ctx: Ctx) -> list[Note]:
     def look(sec, variation: float) -> tuple[str, int, list[int] | None]:
         """(pattern, octave shift, gate) for a section; same name+letter
         sections (e.g. the two peaks) share a look, like a chorus."""
-        if sec is None or variation <= 0:
+        if variation <= 0:
             return pattern, 0, None
-        k = (sec.name, sec.letter)
+        k = (sec.name, sec.material)
         if (*k, variation) not in looks:
-            rs = rng.stream(*ctx.base_labels, "arp", "look", *k)
+            rs = rng.stream(*ctx.base_labels, name, "look", *k)
             pat = pattern if rs.random() >= variation else rs.choice(_ARP_PATTERNS)
             shift = 0
             if sec.mult >= 1.0 and rs.random() < variation * 0.6:
@@ -245,17 +272,20 @@ def gen_arp(ctx: Ctx) -> list[Note]:
     for idx, (start_bar, chord) in enumerate(ctx.timeline):
         end_bar = (ctx.timeline[idx + 1][0]
                    if idx + 1 < len(ctx.timeline) else ctx.bars)
-        if not _active(ctx, "arp", start_bar):
+        if not _active(ctx, name, start_bar):
             continue
-        sec = ctx.section_at(start_bar) if ctx.section_at else None
-        variation = ctx.part("arp", "variation", start_bar, 0.0)
+        sec = ctx.section_at(start_bar)
+        streams = {b: ctx.stream(b, name) for b in range(start_bar, end_bar)}
+        variation = ctx.part(name, "variation", start_bar, 0.0)
         pat, shift, gate = look(sec, variation)
-        octave, span = (ctx.whole("arp", k, start_bar, d) for k, d in (("octave", 5), ("span", 12)))
+        if own := sec.part(name, "pattern"):  # asked for, so no other
+            pat, shift = own, 0
+        octave, span = (ctx.whole(name, k, start_bar, d) for k, d in (("octave", 5), ("span", 12)))
         base = 12 * (octave + 1) + chord.root_pc + shift
         pool = sorted({base + i + o for i in chord.intervals[:4]
                        for o in (0, 12) if i + o <= span})
         seq = _arp_seq(pool, pat)
-        v = _vel(ctx, "arp", start_bar)
+        v = _vel(ctx, name, start_bar)
         t = start_bar * BEATS_PER_BAR
         k = 0
         end_t = end_bar * BEATS_PER_BAR
@@ -263,7 +293,8 @@ def gen_arp(ctx: Ctx) -> list[Note]:
             bar = int(t // BEATS_PER_BAR)
             step = int(round((t - bar * BEATS_PER_BAR) / rate))
             # breath: second half of the last bar of each 8-bar phrase
-            breath = (variation > 0 and bar % 8 == 7
+            r = streams[bar]
+            breath = (variation > 0 and ctx.local(bar) % 8 == 7
                       and t - bar * BEATS_PER_BAR >= 2.0
                       and r.random() < variation)
             gated = gate is not None and gate[step % len(gate)] == 0

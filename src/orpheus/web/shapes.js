@@ -557,11 +557,11 @@ function waveform(item) {
 
 /* ------------------------------------------------------------------- mood */
 function mood(item) {
-  const { energy, tension } = item;
+  const { energy, tension, brightness } = item;
   const [across, up] = [scaleOf(tension), scaleOf(energy)];
   const inset = 12;
   const canvas = picture("mood", "Mood: energy upwards, tension to the right", (g, w, h) => {
-    const light = store.get("brightness") ?? 0.5;
+    const light = store.get(brightness?.path || "brightness") ?? 0.5;
     const wash = g.createLinearGradient(0, 0, w, 0);
     wash.addColorStop(0, `hsl(190 45% ${16 + 22 * light}%)`);
     wash.addColorStop(1, `hsl(350 50% ${13 + 20 * light}%)`);
@@ -597,7 +597,7 @@ function mood(item) {
   draggable(canvas, { points, anywhere: true, move: (p, x, y) => ({
     [tension.path]: across.from((x - inset) / (canvas.clientWidth - 2 * inset)),
     [energy.path]: up.from(1 - (y - inset) / (canvas.clientHeight - 2 * inset)) }) });
-  return numbered(item, [energy, tension], canvas);
+  return numbered(item, [energy, tension, ...(brightness ? [brightness] : [])], canvas);
 }
 
 /* ------------------------------------------------------------ arrangement
@@ -612,10 +612,11 @@ function arrangement(item) {
       // the song's energy from here on; automation may move it, and the lines
       const slices = (s, draw) => {
         const [from, to] = [s.start / song * w, (s.start + s.length) / song * w - 1];
+        const own = form.has({ i: s.index, name: "energy" }) ? form.value({ i: s.index, name: "energy" }) : null;
         const wide = automation.lanes.length ? 3 : to - from;
         for (let x = from; x < to; x += wide) {
           const at = x / w * song;
-          draw(x, Math.min(wide, to - x), Math.min(1, automation.during(energy.path, at) * s.mult), at);
+          draw(x, Math.min(wide, to - x), own ?? Math.min(1, automation.during(energy.path, at) * s.mult), at);
         }
       };
       g.font = "10px ui-monospace, monospace";
@@ -639,7 +640,7 @@ function arrangement(item) {
         for (const s of desk.sections) {
           slices(s, (left, width, level, at) => {
             const from = automation.during(entry.path, at);
-            const plays = on && level >= from;
+            const plays = form.ownOf({ i: s.index, part: names[i], name: "enabled" }) ?? (on && level >= from);
             g.fillStyle = plays ? bright : dim;
             g.fillRect(left, yOf(from) - 1, width, plays ? 2.5 : 1);
           });
@@ -655,7 +656,8 @@ function arrangement(item) {
   const yOf = (level) => top + (1 - level) * (canvas.clientHeight - top - bottom);
   const points = () => {
     const w = canvas.clientWidth;
-    const peak = desk.sections.reduce((a, s) => (!a || s.mult > a.mult ? s : a), null);
+    const peak = desk.sections.filter((s) => !form.has({ i: s.index, name: "energy" }))
+      .reduce((a, s) => (!a || s.mult > a.mult ? s : a), null);
     const list = entries.map((entry, i) => ({ item: entry, x: 14 + i * Math.min(82, (w - 40) / 7),
       y: yOf(store.get(entry.path)), fill: color(names[i], 60), name: names[i] }))
       .filter((p, i) => !focus || focus === names[i]);
@@ -966,7 +968,7 @@ function numbered(item, settings, canvas) {
   const knobs = settings.map((k) => {
     const box = knobBox(k, setting(k.path), setting(k.path).reset);
     const part = partOf(k.path);
-    if (part in HUES) box.style.setProperty("--part", color(part));
+    if (part && part !== "texture") box.style.setProperty("--part", color(part));
     return { path: k.path, box };
   });
   return shapeControl(item, settings.map((k) => k.path), canvas,
