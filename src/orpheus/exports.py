@@ -15,6 +15,7 @@ import uuid
 import zipfile
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -71,6 +72,19 @@ class StemExport:
         return files
 
 
+@contextmanager
+def finished(scheduler: Scheduler, job: Take | StemExport) -> Iterator[None]:
+    """Render it, beside whatever is being listened to, and then keep it in the
+    cache for as long as the block takes."""
+    with scheduler.aside(job):
+        seen = -1
+        while not job.done:
+            if error := job.error():
+                raise error
+            seen = scheduler.wait(seen, timeout=10)
+        yield
+
+
 class Download:
     """Stems made for the studio: one WAV, or a zip of several. Its files go when
     it is closed, or with the studio."""
@@ -78,14 +92,9 @@ class Download:
     def __init__(self, scheduler: Scheduler, take: Take, parts: list[str] | None, dry: bool):
         take = take.whole()
         job = StemExport(take, parts, dry)
-        with scheduler.aside(job):
-            seen = -1
-            while not job.done:
-                if error := job.error():
-                    raise error
-                seen = scheduler.wait(seen, timeout=10)
-            scratch = paths.cache_dir() / "tmp"  # they are large, and /tmp may be memory
-            scratch.mkdir(parents=True, exist_ok=True)
+        scratch = paths.cache_dir() / "tmp"  # they are large, and /tmp may be memory
+        scratch.mkdir(parents=True, exist_ok=True)
+        with finished(scheduler, job):
             self._folder = tempfile.TemporaryDirectory(prefix="stems-", dir=scratch)
             self._files = list(job.write(Path(self._folder.name)).values())
         self.id = uuid.uuid4().hex

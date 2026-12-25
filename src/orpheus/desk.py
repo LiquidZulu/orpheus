@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import backends, effects, gm, schema, synth
+from . import backends, effects, gm, paths, schema, synth
 from .composer import drums, grid
 
 
@@ -196,9 +196,9 @@ def _patch_knobs(base: str, about: dict) -> list[dict]:
     return items
 
 
-def knobs(spec: dict) -> dict[str, dict]:
-    """Every knob of a resolved spec by its path, which is also how an
-    automation names it. A `still` one cannot be automated, and says why."""
+def settings(spec: dict) -> dict[str, dict]:
+    """Everything that can be set on a resolved spec, by its path: what the page
+    has a control for, and what an agent may change (drafts.py)."""
     out: dict[str, dict] = {}
 
     def look(item: object) -> None:
@@ -206,26 +206,55 @@ def knobs(spec: dict) -> dict[str, dict]:
             for i in item:
                 look(i)
         elif isinstance(item, dict):
-            if item.get("type") == "slider":
+            kind = item.get("type")
+            if kind in ("slider", "select", "seed"):
                 out[item["path"]] = item
-            elif item.get("type") == "eq":
+            elif kind == "soundfont":
+                out[item["path"]] = _select(item["path"], item["label"], sorted(paths.soundfonts()))
+            elif kind == "sound":
+                out[item["path"]] = _select(item["path"], "Synth (\"\": the instrument)",
+                                            ["", *item["patches"]])
+                if item["instrument"]:
+                    out[item["instrument"]] = _select(item["instrument"], "Instrument",
+                                                      sorted(gm.PROGRAMS))
+            elif kind == "eq":
                 look([item["low"], item["high"]])
+                out[item["path"]] = item
                 for i, _ in enumerate(_at(spec, item["path"]) or []):
+                    path = f"{item['path']}.{i}"
+                    out[f"{path}.type"] = _select(f"{path}.type", "Shape", list(schema.EQ_TYPES))
                     for name, knob in item["band"].items():
-                        path = f"{item['path']}.{i}.{name}"
-                        out[path] = {**knob, "path": path}
-            elif item.get("type") == "chain":
+                        out[f"{path}.{name}"] = {**knob, "path": f"{path}.{name}"}
+            elif kind == "chain":
+                out[item["path"]] = item
                 for i, effect in enumerate(_at(spec, item["path"]) or []):
-                    kind = effects.EFFECTS[effect["type"]]
-                    for s in kind.settings:
-                        if isinstance(s, effects.Knob):
-                            path = f"{item['path']}.{i}.{s.name}"
-                            out[path] = _effect_knob(s, path)
+                    path = f"{item['path']}.{i}"
+                    out[f"{path}.off"] = {"path": f"{path}.off", "type": "switch", "label": "Off"}
+                    for s in effects.EFFECTS[effect["type"]].settings:
+                        control = _effect_control(s, f"{path}.{s.name}")
+                        if isinstance(s, effects.Part):  # not to itself
+                            control["options"] = [p for p in PARTS if p != item["path"].split(".")[1]]
+                        out[control["path"]] = control
             else:
                 look(list(item.values()))
 
-    look([SONG, [t["groups"] for t in tracks(spec)]])
+    look(SONG)
+    for track in tracks(spec):
+        base = f"parts.{track['name']}"
+        out[f"{base}.enabled"] = {"path": f"{base}.enabled", "type": "switch", "label": "Plays"}
+        look(track["groups"])
+        if "pattern" in track:
+            out[track["pattern"]["path"]] = {
+                "path": track["pattern"]["path"], "type": "grid", "label": "Drawn pattern"}
+        out[f"{base}.look"] = {"path": f"{base}.look", "type": "look", "label": "Name and colour"}
+    out["automation"] = {"path": "automation", "type": "automation", "label": "Automation"}
     return out
+
+
+def knobs(spec: dict) -> dict[str, dict]:
+    """Every knob of a resolved spec by its path, which is also how an
+    automation names it. A `still` one cannot be automated, and says why."""
+    return {path: s for path, s in settings(spec).items() if s["type"] == "slider"}
 
 
 def _effect_knob(s: effects.Knob, path: str) -> dict:
@@ -233,24 +262,43 @@ def _effect_knob(s: effects.Knob, path: str) -> dict:
                    **({"still": s.still} if s.still else {}))
 
 
+def _effect_control(s: effects.Knob | effects.Choice | effects.Part, path: str) -> dict:
+    if isinstance(s, effects.Knob):
+        return _effect_knob(s, path)
+    if isinstance(s, effects.Part):
+        return {**_select(path, s.label, PARTS), "part": True, "default": s.default}
+    return {**_select(path, s.label, list(s.options)), "default": s.options[0]}
+
+
 def effect_table() -> list[dict]:
     """All effects with their controls; the page fills in the paths."""
-    def control(s: effects.Knob | effects.Choice | effects.Part) -> dict:
-        if isinstance(s, effects.Knob):
-            return _effect_knob(s, s.name)
-        if isinstance(s, effects.Part):
-            return {**_select(s.name, s.label, PARTS), "part": True, "default": s.default}
-        return {**_select(s.name, s.label, list(s.options)), "default": s.options[0]}
-
     return [{"name": e.name, "label": e.label, "group": e.group, "about": e.about,
-             "settings": [control(s) for s in e.settings]} for e in effects.EFFECTS.values()]
+             "settings": [_effect_control(s, s.name) for s in e.settings]} for e in effects.EFFECTS.values()]
 
 
 def _at(spec: dict, path: str) -> object:
     node: object = spec
     for key in path.split("."):
-        node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, list):
+            node = node[int(key)] if key.isdigit() and int(key) < len(node) else None
+        else:
+            node = node.get(key) if isinstance(node, dict) else None
     return node
+
+
+def value(spec: dict, cue: dict, setting: dict) -> object:
+    """What a resolved spec has a setting at; at its own default if at nothing."""
+    path = setting["path"]
+    if path in schema.MACROS:
+        return cue[path]
+    found = _at(spec, path)
+    if setting["type"] == "switch":
+        return bool(found)
+    if setting["type"] == "slider" and not isinstance(found, (int, float)):
+        return setting.get("default")
+    if found is None and setting["type"] in ("select", "seed"):
+        return setting.get("default", "")
+    return found
 
 
 def _pictured(knobs: list[dict]) -> list[dict]:
@@ -298,9 +346,14 @@ def _pictured_soundfont(knobs: list[dict]) -> list[dict]:
     ]
 
 
+# what a step of them is, for who cannot hear it
+_UNITS = {"brightness": "1 is 4 octaves", "attack": "each 1 doubles the time", "decay": "each 1 doubles the time",
+          "release": "each 1 doubles the time", "vibrato": "1 is 60 cents", "detune": "1 is 100 cents, a semitone up"}
+
+
 def _soundfont_knobs(base: str) -> list[dict]:
     return [_slider(f"{base}.synth.{k.name}", k.name.capitalize(), k.min, k.max, 0.01,
-                    default=k.default) for k in synth.KNOBS]
+                    default=k.default, unit=_UNITS.get(k.name, "")) for k in synth.KNOBS]
 
 
 def _playing(name: str, base: str) -> list[dict]:

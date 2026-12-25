@@ -88,6 +88,9 @@ CUE_DEFAULTS: dict[str, Any] = {
     "overrides": {},
 }
 
+# what a cue has at its top level, and overrides too
+MACROS = ("energy", "tension", "brightness", "duration", "seed", "genre")
+
 PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]  # the parts with notes
 
 # modes ordered bright -> dark, used by the tension macro
@@ -409,7 +412,7 @@ def resolve_cue(video: dict, cue_id: str,
     cue = deep_merge(CUE_DEFAULTS, cue_raw)
     live = copy.deepcopy(live_overrides or {})
     # vibe macros may be overridden live, at the top level of overrides
-    for macro in ("energy", "tension", "brightness", "duration", "seed", "genre"):
+    for macro in MACROS:
         if macro in live:
             cue[macro] = live.pop(macro)
 
