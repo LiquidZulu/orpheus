@@ -269,7 +269,9 @@ Part-specific keys:
   one in breakdowns, take on a rhythmic gate (e.g. x.xx) and breathe at
   phrase ends. 0 = one fixed pattern throughout.
 - `drums.style`: `lofi_hiphop`, `boom_bap`, `four_floor`, `half_time`,
-  `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
+  `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`; and two loops of two
+  bars, best with `swing_grid` `16th`: `dusty_bounce` (jazz-sampled boom bap, 80-96 bpm) and
+  `slow_knock` (a trap kit with hat rolls, 64-80 bpm).
   `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
   controls phrase-end fills.
 - `drums.grid`: a pattern of your own instead of a `style`. One line of 16
