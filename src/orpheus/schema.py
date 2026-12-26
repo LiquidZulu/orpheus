@@ -25,6 +25,7 @@ GENRE_DEFAULTS: dict[str, Any] = {
     "soundfont": "generaluser",
     "tempo": {"min": 72, "max": 96},
     "swing": 0.5,
+    "swing_grid": "8th",  # or "16th": which notes swing moves
     "key": {"roots": ["C"], "modes": ["minor"]},
     "energy_curve": "arc",
     "sections": [],  # what the song is made of, if not one of FORMS
@@ -132,6 +133,8 @@ TOGGLES: dict[str, bool] = {"skip_aux_silence": True, "exact_sections": False, "
 # `role` is the one of these that they play like.
 PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]
 MAX_ADDED = 16
+
+SWING_GRIDS = ("8th", "16th")
 
 # modes ordered bright -> dark, used by the tension macro
 _MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
@@ -301,6 +304,9 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
             warnings.append(f"tempo.bpm: expected a number from 30 to 260, got {held!r}")
             held = None
         t["bpm"] = held
+    if spec["swing_grid"] not in SWING_GRIDS:
+        warnings.append(f"swing_grid: it is one of {', '.join(SWING_GRIDS)}, not {spec['swing_grid']!r}")
+        spec["swing_grid"] = SWING_GRIDS[0]
     spec["sections"] = _sections(spec.get("sections"), warnings, roles(spec))
     progs = spec.get("harmony", {}).get("progressions")
     if not progs or not isinstance(progs, list):

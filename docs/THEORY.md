@@ -70,7 +70,8 @@ drums = sophistication.
 
 - `swing`: 0.5 straight (electronic, orchestral, rock), 0.54-0.60 lofi
   head-nod, 0.62-0.68 full shuffle/jazz. If the hi-hats of the reference
-  sound "lazy", it's at least 0.56.
+  sound "lazy", it's at least 0.56. If instead the eighths are even and it is the
+  sixteenths between them that drag, set `swing_grid` to `16th`.
 - `tempo`: half-time feels halve the perceived bpm — lofi at 80 bpm
   *feels* like 40. Encode the *actual* bpm band of references.
 - `drums.style` is the groove skeleton; `intensity` is how ornamented it

@@ -76,6 +76,7 @@ SONG = [
         _shape("tempo", "Tempo", low=_slider("tempo.min", "from", 40, 200, 1),
                high=_slider("tempo.max", "to", 40, 200, 1)),
         _slider("swing", "Swing", 0.5, 0.75, 0.01, look="swing"),
+        _select("swing_grid", "Swing on", list(schema.SWING_GRIDS)),
         _slider("harmony.bars_per_chord", "Bars per chord", 1, 4, 1, look="chords"),
         _slider("harmony.contrast", "Contrast", 0, 1, 0.05),
         _slider("harmony.extensions", "Extensions", 0, 1, 0.05),

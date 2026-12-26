@@ -82,10 +82,17 @@ class Composition:
     form: dict[str, list[str]] | None = None  # letter -> progression
 
 
-def swing_time(t: float, swing: float) -> float:
-    """Delay off-beat eighths. swing 0.5 = straight, 0.66 = triplet feel."""
+def swing_time(t: float, swing: float, grid: str = "8th") -> float:
+    """Delay off-beat eighths. swing 0.5 = straight, 0.66 = triplet feel. On a 16th grid
+    it is the second of each pair of sixteenths that comes late, as on an MPC, and what
+    lies between them, such as a roll, bends along; the eighths stay where they are."""
     if swing <= 0.5:
         return t
+    if grid == "16th":
+        eighth = math.floor(t * 2 + 1e-6) / 2
+        x = (t - eighth) * 2
+        bent = x * 2 * swing if x < 0.5 else swing + (x - 0.5) * 2 * (1 - swing)
+        return eighth + bent / 2
     frac = t - math.floor(t)
     if abs(frac - 0.5) < 1e-6:
         return math.floor(t) + swing
@@ -363,13 +370,13 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
     timeline, progression, form, chord_in = build_chord_timeline(
         spec, bars, base, root_pc, mode_at, sections, at)
 
-    swing = float(spec.get("swing", 0.5))
+    swing, swing_grid = float(spec.get("swing", 0.5)), spec["swing_grid"]
     ctx = parts_mod.Ctx(
         spec=spec, bars=bars, sections=sections, timeline=timeline,
         root_pc=root_pc, mode_at=mode_at, at=at,
         base_labels=base, chord_at=lambda b: chord_at(timeline, b), chord_in=chord_in,
         energy_at=energy_at, mood_at=mood_at,
-        swing_time=lambda tt: swing_time(tt, at("swing", tt / BEATS_PER_BAR, swing)),
+        swing_time=lambda tt: swing_time(tt, at("swing", tt / BEATS_PER_BAR, swing), swing_grid),
         section_at=lambda b: section_at(sections, b),
     )
 

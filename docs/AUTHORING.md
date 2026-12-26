@@ -101,6 +101,7 @@ describe what defines the style.
   "soundfont": "generaluser",
   "tempo": {"min": 72, "max": 96},
   "swing": 0.5,
+  "swing_grid": "8th",
   "key": {"roots": ["C"], "modes": ["minor"]},
   "energy_curve": "arc",
   "harmony": {
@@ -122,6 +123,7 @@ describe what defines the style.
 | `soundfont` | `"generaluser"` (default, balanced GM set), `"fluid"` (FluidR3, brighter), or a name of any `.sf2` dropped into `soundfonts/` |
 | `tempo` | bpm range; the cue's `energy` picks a point inside it |
 | `swing` | 0.5 = straight, 0.58 = lazy hip-hop, 0.66 = full triplet shuffle (max 0.75) |
+| `swing_grid` | `"8th"` (default): off-beat eighths come late, as in jazz and lofi. `"16th"`: every second sixteenth does, as on an MPC: boom bap, trap, anything with busy hats. 0.54-0.58 is a nod, 0.6+ a stumble |
 | `key.roots` | note names the engine may choose from: `C C# Db D ... B` |
 | `key.modes` | from: `major ionian minor aeolian dorian phrygian lydian mixolydian harmonic_minor melodic_minor`. Cue `tension` picks darker ones from this list |
 | `energy_curve` | `arc` (intro→build→peak→outro), `arc_break` (arc with a mid-piece breakdown and a returning peak: the electronic-score shape), `flat`, `rise`, `fall` |
