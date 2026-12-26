@@ -1,0 +1,11 @@
+{
+  "orpheus": 1,
+  "title": "jippy-demo",
+  "seed": "best-friend",
+  "cues": [
+    {"id": "tape", "genre": "jippy-tape", "duration": 90, "energy": 0.7, "tension": 0.3, "brightness": 0.5, "notes": "the usual", "overrides": {}},
+    {"id": "tape-2", "genre": "jippy-tape", "duration": 90, "energy": 0.55, "tension": 0.6, "brightness": 0.4, "notes": "another one, without a lead", "overrides": {}},
+    {"id": "sunday", "genre": "jippy-sunday", "duration": 90, "energy": 0.7, "tension": 0.2, "brightness": 0.55, "notes": "the bright side", "overrides": {}},
+    {"id": "knock", "genre": "jippy-knock", "duration": 90, "energy": 0.7, "tension": 0.4, "brightness": 0.5, "notes": "slow, with an 808", "overrides": {}}
+  ]
+}
