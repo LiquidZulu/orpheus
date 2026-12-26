@@ -424,30 +424,32 @@ function seedControl(item, commit) {
   };
 }
 
+/* The menu of instruments, by family; drums have kits. `option(name, text)` makes each. */
+function instrumentOptions(kits, option) {
+  return Object.entries(kits ? { Kits: catalog.kits } : catalog.instruments).map(([label, names]) =>
+    el("optgroup", { label }, ...names.map((name) => option(name, name || "soundfont kit"))));
+}
+
 /* What a part sounds like. Picking an instrument also lets go of the synth,
  * which would otherwise go on playing in its place. */
 function soundControl(item) {
-  const option = (kind) => (name) => el("option", { value: `${kind}:${name}`,
-    textContent: name.replaceAll("_", " ") });
+  const option = (kind) => (name, text = name) => el("option", { value: `${kind}:${name}`,
+    textContent: text.replaceAll("_", " ") });
   const input = el("select", {},
     ...(item.patches.length
-      ? [el("optgroup", { label: "Synths" }, ...item.patches.map(option("synth")))] : []),
-    ...(item.instrument
-      ? Object.entries(catalog.instruments).map(([label, names]) =>
-        el("optgroup", { label }, ...names.map(option("instrument"))))
-      : [el("option", { value: "instrument:", textContent: "soundfont kit" })]));
+      ? [el("optgroup", { label: "Synths" }, ...item.patches.map((name) => option("synth")(name)))] : []),
+    ...instrumentOptions(item.kits, option("instrument")));
   input.addEventListener("change", () => {
     const [kind, name] = input.value.split(":");
     // behind a synth, the instrument is only a stand-in: the doc's will do
     const instrument = kind === "synth" ? store.base[item.instrument] : name;
-    store.setAll({ [item.path]: kind === "synth" ? name : "",
-                   ...(item.instrument && { [item.instrument]: instrument }) });
+    store.setAll({ [item.path]: kind === "synth" ? name : "", [item.instrument]: instrument });
   });
   return {
     className: "menu", nodes: [input], input,
     show(patch) {
       input.value = item.patches.includes(patch) ? `synth:${patch}`
-        : `instrument:${item.instrument ? store.get(item.instrument) : ""}`;
+        : `instrument:${store.get(item.instrument) || ""}`;
     },
   };
 }

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import backends, effects, gm, paths, schema, synth
+from . import backends, effects, gm, instruments, paths, schema, synth
 from .composer import drums, grid, parts
 
 
@@ -176,7 +176,7 @@ def _track(name: str, spec: dict) -> dict:
         "look": part["look"],
         "enabled": bool(part.get("enabled")),
         "sound": patch.stem if patch else (
-            "GM kit" if role == "drums" else str(part.get("instrument", ""))),
+            str(part.get("instrument") or "GM kit")),
         "source": _source(role, base),
         "mix": [volume, pan],
         "groups": {
@@ -209,7 +209,7 @@ def _source(role: str, base: str) -> dict:
     patches = (sorted(p.stem for p in backends.patch_dir().glob("*.js"))
                if backends.aux_available() else [])
     return {"type": "sound", "label": "Sound", "path": f"{base}.aux_patch",
-            "instrument": None if role == "drums" else f"{base}.instrument",
+            "instrument": f"{base}.instrument", "kits": role == "drums",
             "patches": patches}
 
 
@@ -271,9 +271,9 @@ def settings(spec: dict) -> dict[str, dict]:
             elif kind == "sound":
                 out[item["path"]] = _select(item["path"], "Synth (\"\": the instrument)",
                                             ["", *item["patches"]])
-                if item["instrument"]:
-                    out[item["instrument"]] = _select(item["instrument"], "Instrument",
-                                                      sorted(gm.PROGRAMS))
+                out[item["instrument"]] = _select(
+                    item["instrument"], 'Kit ("": the soundfont\'s)' if item["kits"] else "Instrument",
+                    instruments.names("drums" if item["kits"] else ""))
             elif kind == "eq":
                 look([item["low"], item["high"]])
                 out[item["path"]] = item

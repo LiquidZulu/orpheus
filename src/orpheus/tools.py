@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import automation, desk, drafts, effects, exports, gm, paths, schema
+from . import automation, desk, drafts, effects, exports, instruments, paths, schema
 from .composer import compose
 from .composer.drums import STYLE_NAMES
 from .drafts import Drafts, Edit, EditError
@@ -406,7 +406,8 @@ def _sounds() -> str:
         "Synths, for parts.<part>.aux_patch, and their knobs (parts.<part>.synth.<knob>), as default "
         "(lowest..highest):", desk.catalog_text() or "none are installed",
         "\nInstruments, for parts.<part>.instrument:",
-        *(f"{family}: {', '.join(names)}" for family, names in gm.FAMILIES.items()),
+        *(f"{family}: {', '.join(names)}" for family, names in instruments.FAMILIES.items()),
+        "\nKits, for parts.drums.instrument, or \"\" for the soundfont's: " + ", ".join(filter(None, instruments.KITS)),
         "\nDrum styles, for parts.drums.style: " + ", ".join(STYLE_NAMES)])
 
 

@@ -70,7 +70,8 @@ and numbers can be typed. You hear it as you turn.
 - **Tracks:** a lane of notes per part, with its volume and pan. **M** turns a part off, **S** plays it
   alone (and then *download* gives you just that part). Click its box to open it.
 - **Sound:** pick a synth or an instrument and turn its knobs, such as the
-  harshness of a wave or the length of a kick. Every synth brings its own.
+  harshness of a wave or the length of a kick. Every synth brings its own. *Crate*
+  instruments and kits are orpheus's own, for sample-based music: synthesized, so yours to use.
 - **Channel:** equalizer (double-click adds a band, scrolling on one makes it
   narrower), volume, stereo, reverb and drive.
 - **Effects:** a chain of them, in any order: compressor, limiter, ducking, delay, distortion,
@@ -184,7 +185,7 @@ details: `docs/AUX.md`. **After updating auxlang: `orpheus aux-build`**
 genres/        genre design docs (the palette library)
 videos/        per-video cue sheets
 soundfonts/    drop extra .sf2 files here, refer to them by filename
-src/orpheus/   the engine (pure python + numpy, zero pip deps)
+src/orpheus/   the engine (pure python + numpy, zero pip deps); crate/ has its own sounds
 native/        the audio kernel (Rust, zero crates); builds itself on first use
 build/         rendered audio + cache (gitignored)
 docs/          MAINTENANCE.md (updating things), AUTHORING.md (for LLMs),

@@ -214,7 +214,7 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 | key | meaning |
 |---|---|
 | `enabled` | hard on/off |
-| `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`) |
+| `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`), or one of the *crate*, below. For `drums`: a kit of the crate, or `""` for the soundfont's |
 | `aux_patch` | *optional*: name of an auxlang patch (`aux/patches/<name>.js`) used instead of the GM instrument when the optional aux backend is installed (docs/AUX.md). Always set a sensible GM `instrument` too — it is the universal fallback. Omit this key unless the user says aux patches exist |
 | `octave` | centre octave (bass 1-2, chords 3-4, melody 5) |
 | `velocity` | 1-127 base loudness into the synth |
@@ -252,6 +252,17 @@ defaults are the sound as its maker meant it.
   without using it. For `automation`, a setting is `parts.pad.chain.0.makeup_db`.
   Reach for it when a cue needs it: to bring a part forward, use `compressor`
   before a higher `gain`.
+
+The **crate** has orpheus's own sounds, for music that is made of samples. They are
+synthesized and free for any use, and sound the same whatever `soundfont` is:
+
+| | |
+|---|---|
+| keys | `dusty_rhodes`, `tape_piano`, `tape_vibes`, `glass_bell`, `dusty_guitar` (jazz guitar, neck pickup) |
+| bass | `upright_thump`, `finger_bass`, `sub_808` (a kick that rings: `octave` 2, or 1 for what only a subwoofer has) |
+| chops | `vox_chop` (sung syllables from one sample, so faster when higher; another on each key), `soul_stab` (strings, horns and voices off a record), `horn_stab` |
+| pads, leads | `vinyl_strings`, `vox_oohs`, `vox_aahs`, `haze_pad`, `breath_flute`, `hollow_lead` |
+| kits | `dusty_kit` (a break through an old sampler), `boom_kit` (analog, long kick), `knock_kit` (tight, clean, modern) |
 
 Part-specific keys:
 

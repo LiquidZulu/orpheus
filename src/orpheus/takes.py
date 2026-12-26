@@ -21,7 +21,7 @@ import struct
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import automation, backends, cache, kernel, paths, schema, synth
+from . import automation, backends, cache, instruments, kernel, paths, schema, synth
 from .automation import STEP, Automation, Curve, Setting
 from .composer import Clock, Section, compose, plan
 from .constants import SR
@@ -83,7 +83,8 @@ class Take:
             _check_knobs(stem.name, knobs, patch, warnings)
             if usual:
                 knobs = {**knobs, **curves.under(f"parts.{stem.name}.synth")}
-            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, marks, sf2,
+            gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, marks,
+                        *instruments.find(part.get("instrument") or "", stem.role, sf2),
                         {} if patch else knobs)
             self._stems.append(
                 AuxStem(scheduler, stem, comp.bpm, cue["duration"],
@@ -156,7 +157,7 @@ class Take:
             "stems": {s.stem.name: {
                 "part": s.stem.part,
                 "notes": len(s.stem.notes), "gain": s.stem.gain,
-                "program": s.stem.program, "backend": s.backend}
+                "program": s.program, "backend": s.backend}
                 for s in self._stems},
             "soundfont": str(sf2),
             "warnings": warnings,
@@ -441,7 +442,7 @@ def _patch_for(name: str, part: dict, warnings: list[str]) -> Path | None:
     why = (f"patch '{wanted}' not found in aux/patches/" if backends.aux_available()
            else "aux backend not installed")
     warnings.append(f"{name}: aux_patch requested but {why}; "
-                    f"using GM '{part.get('instrument', '?')}'")
+                    f"using '{part.get('instrument') or 'the soundfont kit'}'")
     return None
 
 

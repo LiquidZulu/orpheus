@@ -60,12 +60,12 @@ def cmd_check(args) -> int:
                 checked = schema.resolve_choices(
                     schema.deep_merge(merged, {}), ("check",))
                 schema._sanitize(checked, warnings)
-                from . import gm
+                from . import instruments
                 for pname, part in merged["parts"].items():
                     inst = part.get("instrument")
                     for iname in (inst if isinstance(inst, list) else [inst]):
                         if iname:
-                            gm.program(iname)
+                            instruments.check(iname, part.get("role", pname))
                 for w in warnings:
                     print(f"  warn: {w}")
                 print(f"OK  {name} (genre '{merged.get('name', '?')}')")
@@ -107,12 +107,13 @@ def cmd_list(args) -> int:
 
 
 def cmd_instruments(args) -> int:
-    from . import gm
+    from . import gm, instruments
     from .composer.drums import STYLE_NAMES
-    for family, names in gm.FAMILIES.items():
+    for family, names in instruments.FAMILIES.items():
         print(f"{family}:")
         for name in names:
-            print(f"  {gm.PROGRAMS[name]:3d}  {name}")
+            print(f"  {gm.PROGRAMS.get(name, ''):3}  {name}")
+    print("\nkits, as the `instrument` of drums: " + ", ".join(filter(None, instruments.KITS)))
     print("\ndrum styles: " + ", ".join(STYLE_NAMES))
     return 0
 

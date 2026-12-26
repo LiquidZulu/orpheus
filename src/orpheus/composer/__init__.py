@@ -14,7 +14,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from dataclasses import dataclass, replace
 
-from .. import automation, gm, rng, schema, theory
+from .. import automation, rng, schema, theory
 from ..automation import Automation
 from ..midi import Note
 from . import drums as drums_mod
@@ -29,7 +29,6 @@ class Stem:
     part: str
     role: str  # which of schema.PLAYED it plays like
     sound: tuple[str, str]  # (aux patch or "", instrument)
-    program: int
     channel: int
     notes: list[Note]  # in beats at the average tempo
     gain: float
@@ -407,7 +406,7 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
             patch, instrument = sound
             stems.append(Stem(
                 name=pname if sound == usual else f"{pname}-{patch or instrument or 'kit'}",
-                part=pname, role=schema.role(spec, pname), sound=sound, program=0 if is_drums else gm.program(instrument),
+                part=pname, role=schema.role(spec, pname), sound=sound,
                 channel=channel, notes=own, gain=float(part.get("gain", 0.8)),
                 reverb=float(part.get("reverb", 0.0)), is_drums=is_drums,
             ))
