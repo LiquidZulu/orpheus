@@ -315,7 +315,7 @@ function buildControl(item) {
   const { nodes, input, show, className } = ({
     slider: item.look ? lookControl : knobControl, seed: seedControl, sound: soundControl,
   }[item.type] || menuControl)(item, (v) => store.set(item.path, v));
-  const paths = [item.path, item.instrument].filter(Boolean);
+  const paths = [item.path, item.fl?.path, item.instrument].filter(Boolean);
   const wrap = el("div", { className: `ctl ${className}` });
   const label = el("label", { textContent: item.label,
                               title: `${item.path}\ndouble-click: back to the doc's value` });
@@ -430,6 +430,10 @@ function instrumentOptions(kits, option) {
     el("optgroup", { label }, ...names.map((name) => option(name, name || "soundfont kit"))));
 }
 
+/* The sounds that were imported from FL Studio (docs/FL.md), if any. */
+const flOptions = (item, option) => Object.entries(item.fl.families).map(([label, names]) =>
+  el("optgroup", { label }, ...names.map((name) => option(name, name))));
+
 /* What a part sounds like. Picking an instrument also lets go of the synth,
  * which would otherwise go on playing in its place. */
 function soundControl(item) {
@@ -438,17 +442,21 @@ function soundControl(item) {
   const input = el("select", {},
     ...(item.patches.length
       ? [el("optgroup", { label: "Synths" }, ...item.patches.map((name) => option("synth")(name)))] : []),
-    ...instrumentOptions(item.kits, option("instrument")));
+    ...instrumentOptions(item.kits, option("instrument")),
+    ...flOptions(item, option("fl")));
   input.addEventListener("change", () => {
     const [kind, name] = input.value.split(":");
-    // behind a synth, the instrument is only a stand-in: the doc's will do
-    const instrument = kind === "synth" ? store.base[item.instrument] : name;
-    store.setAll({ [item.path]: kind === "synth" ? name : "", [item.instrument]: instrument });
+    // behind these, the instrument is only a stand-in: the doc's will do
+    const instrument = kind === "instrument" ? name : store.base[item.instrument];
+    store.setAll({ [item.path]: kind === "synth" ? name : "", [item.fl.path]: kind === "fl" ? name : "",
+                   [item.instrument]: instrument });
   });
   return {
     className: "menu", nodes: [input], input,
     show(patch) {
+      const bought = store.get(item.fl.path);
       input.value = item.patches.includes(patch) ? `synth:${patch}`
+        : Object.values(item.fl.families).flat().includes(bought) ? `fl:${bought}`
         : `instrument:${store.get(item.instrument) || ""}`;
     },
   };

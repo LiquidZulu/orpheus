@@ -21,7 +21,7 @@ import struct
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import automation, backends, cache, instruments, kernel, paths, schema, synth
+from . import automation, backends, cache, fl, instruments, kernel, paths, schema, synth
 from .automation import STEP, Automation, Curve, Setting
 from .composer import Clock, Section, compose, plan
 from .constants import SR
@@ -76,7 +76,8 @@ class Take:
             part = spec["parts"][stem.part]
             usual = stem.name == stem.part
             if not usual:  # the song's knobs are for the song's synth
-                part = {**part, "aux_patch": stem.sound[0], "instrument": stem.sound[1], "synth": {}}
+                part = {**part, "aux_patch": stem.sound.patch, "fl_sound": stem.sound.fl,
+                        "instrument": stem.sound.instrument, "synth": {}}
             patch = _patch_for(stem.name, part, warnings)
             # meant for the patch, so not for the soundfont standing in for it
             knobs = {} if part.get("aux_patch") and not patch else part["synth"]
@@ -84,7 +85,7 @@ class Take:
             if usual:
                 knobs = {**knobs, **curves.under(f"parts.{stem.name}.synth")}
             gm = GmStem(scheduler, stem, comp.bpm, self.frames + MARGIN_FRAMES, marks,
-                        *instruments.find(part.get("instrument") or "", stem.role, sf2),
+                        *_played_by(stem, part, patch, sf2, warnings),
                         {} if patch else knobs)
             self._stems.append(
                 AuxStem(scheduler, stem, comp.bpm, cue["duration"],
@@ -432,6 +433,21 @@ def _energy(block: Path) -> float:
 
 
 # ------------------------------------------------------------------ the rest
+def _played_by(stem, part: dict, patch: Path | None, song: Path, warnings: list[str]
+               ) -> tuple[Path, int]:
+    """The soundfont a stem is played from, and its program there. Behind a patch it is
+    what that is levelled by, which must not depend on what else is installed."""
+    wanted = str(part.get("fl_sound") or "")
+    if wanted and not patch:
+        if found := fl.soundfont(wanted, stem.role):
+            return found, 0
+        why = (f"there is no {'kit' if stem.role == 'drums' else 'instrument'} of that name in fl/" if fl.available()
+               else "no FL Studio sounds were imported (docs/FL.md)")
+        warnings.append(f"{stem.name}: fl_sound '{wanted}' requested but {why}; "
+                        f"using '{part.get('instrument') or 'the soundfont kit'}'")
+    return instruments.find(part.get("instrument") or "", stem.role, song)
+
+
 def _patch_for(name: str, part: dict, warnings: list[str]) -> Path | None:
     wanted = str(part.get("aux_patch", "") or "")
     if not wanted:
@@ -442,7 +458,7 @@ def _patch_for(name: str, part: dict, warnings: list[str]) -> Path | None:
     why = (f"patch '{wanted}' not found in aux/patches/" if backends.aux_available()
            else "aux backend not installed")
     warnings.append(f"{name}: aux_patch requested but {why}; "
-                    f"using '{part.get('instrument') or 'the soundfont kit'}'")
+                    f"using '{part.get('fl_sound') or part.get('instrument') or 'the soundfont kit'}'")
     return None
 
 

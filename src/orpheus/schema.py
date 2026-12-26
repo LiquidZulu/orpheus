@@ -103,7 +103,7 @@ MAX_SECTIONS = 24
 # What may be different about a part in one section, and which parts have it
 # (None: all with notes), by their role.
 SECTION_PART: dict[str, tuple[str, ...] | None] = {
-    "enabled": None, "instrument": None, "aux_patch": None,
+    "enabled": None, "instrument": None, "aux_patch": None, "fl_sound": None,
     "gain": None, "octave": ("pad", "chords", "bass", "arp", "melody"),
     "pattern": ("chords", "bass", "arp"), "style": ("drums",)}
 
@@ -407,7 +407,7 @@ def section_parts(given: Any, where: str, warnings: list[str],
                     instruments.check(v, like)
                 except ValueError as e:
                     wrong = str(e)
-            elif key == "aux_patch":
+            elif key in ("aux_patch", "fl_sound"):
                 wrong = None if isinstance(v, str) else f"expected a name, got {v!r}"
             elif key in options:
                 known = options[key](like)

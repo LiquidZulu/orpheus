@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import backends, effects, gm, instruments, paths, schema, synth
+from . import backends, effects, fl, gm, instruments, paths, schema, synth
 from .composer import drums, grid, parts
 
 
@@ -167,6 +167,7 @@ def _track(name: str, spec: dict) -> dict:
         knobs = _patch_knobs(base, about)
     else:  # none when the soundfont only stands in for a missing patch
         knobs = [] if part.get("aux_patch") else _soundfont_knobs(base)
+    bought = str(part.get("fl_sound") or "")
     volume = _slider(f"{base}.gain", "Volume", 0, 1.5, 0.01)
     pan = _slider(f"{base}.strip.pan", "Pan", -1, 1, 0.02)
     track = {
@@ -175,8 +176,8 @@ def _track(name: str, spec: dict) -> dict:
         "added": name not in PARTS,
         "look": part["look"],
         "enabled": bool(part.get("enabled")),
-        "sound": patch.stem if patch else (
-            str(part.get("instrument") or "GM kit")),
+        "sound": patch.stem if patch else bought if fl.soundfont(bought, role) else str(
+            part.get("instrument") or "GM kit"),
         "source": _source(role, base),
         "mix": [volume, pan],
         "groups": {
@@ -204,12 +205,13 @@ def _track(name: str, spec: dict) -> dict:
 
 
 def _source(role: str, base: str) -> dict:
-    """One menu for what a part sounds like: a synth, which is its `aux_patch`,
-    or else its `instrument`."""
+    """One menu for what a part sounds like: a synth, which is its `aux_patch`, a sound of
+    FL Studio, its `fl_sound`, or else its `instrument`."""
     patches = (sorted(p.stem for p in backends.patch_dir().glob("*.js"))
                if backends.aux_available() else [])
     return {"type": "sound", "label": "Sound", "path": f"{base}.aux_patch",
             "instrument": f"{base}.instrument", "kits": role == "drums",
+            "fl": {"path": f"{base}.fl_sound", "families": fl.families(role)},
             "patches": patches}
 
 
@@ -271,6 +273,10 @@ def settings(spec: dict) -> dict[str, dict]:
             elif kind == "sound":
                 out[item["path"]] = _select(item["path"], "Synth (\"\": the instrument)",
                                             ["", *item["patches"]])
+                bought = item["fl"]
+                out[bought["path"]] = _select(
+                    bought["path"], 'Sound of FL Studio ("": the instrument)',
+                    ["", *sorted(n for names in bought["families"].values() for n in names)])
                 out[item["instrument"]] = _select(
                     item["instrument"], 'Kit ("": the soundfont\'s)' if item["kits"] else "Instrument",
                     instruments.names("drums" if item["kits"] else ""))

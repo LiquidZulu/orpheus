@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from . import backends, instruments, paths
+from . import backends, fl, instruments, paths
 from .constants import SR
 from .errors import RenderError
 from .scheduler import WORKERS, Scheduler, Task
@@ -64,7 +64,7 @@ class StemExport:
         files = {part: folder / f"{cue}-{part}.wav" for part in self.parts}
         # also those of parts that have been turned off since the last time
         # (which may have had another sound in some section)
-        sounds = [*instruments.names(""), *instruments.KITS, *(p.stem for p in backends.patch_dir().glob("*.js")), "kit"]
+        sounds = [*instruments.names(""), *instruments.KITS, *fl.catalog(), *(p.stem for p in backends.patch_dir().glob("*.js")), "kit"]
         parts = self._take.spec["parts"]
         for part in {*parts, *(f"{p}-{s}" for p in parts for s in sounds), *files}:
             (folder / f"{cue}-{part}.wav").unlink(missing_ok=True)

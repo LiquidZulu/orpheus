@@ -112,6 +112,7 @@ const desk = {
       else store.base[s.path] = docSound && typeof own === "number" ? own : s.default;
     }
     store.base[path] = part.aux_patch || "";
+    store.base[track.source.fl.path] = part.fl_sound || "";
     store.base[track.source.instrument] = part.instrument || "";
     if (track.added) store.base[`parts.${track.name}.role`] = inDoc?.role;
     store.base[`parts.${track.name}.enabled`] = !!part.enabled;

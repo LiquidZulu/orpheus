@@ -153,7 +153,7 @@ closely can have its own instead, in its `overrides`:
 - `energy`, `tension`, `brightness` (0..1): a mood of its own. Left out, it follows the cue's.
 - `parts`: what is different about a part here, such as
   `{"melody": {"instrument": "flute", "octave": 6}, "drums": {"enabled": false}}`. It takes
-  `enabled` (true: plays whatever the energy; false: silent), `instrument` or `aux_patch`,
+  `enabled` (true: plays whatever the energy; false: silent), `instrument`, `fl_sound` or `aux_patch`,
   `gain`, `octave`, `pattern` (chords, bass, arp) and `style` (drums). What isn't there is as
   in the song. A part that is off in the song can play in one section this way.
 - Instruments beyond the six parts: add a part to the cue's `parts`, under any name (a-z, 0-9,
@@ -216,6 +216,7 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 | `enabled` | hard on/off |
 | `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`), or one of the *crate*, below. For `drums`: a kit of the crate, or `""` for the soundfont's |
 | `aux_patch` | *optional*: name of an auxlang patch (`aux/patches/<name>.js`) used instead of the GM instrument when the optional aux backend is installed (docs/AUX.md). Always set a sensible GM `instrument` too — it is the universal fallback. Omit this key unless the user says aux patches exist |
+| `fl_sound` | *optional*: a sound of the user's own FL Studio (docs/FL.md), used instead of the instrument if it was imported. Omit this key unless the user says so, or a list of them is at the end of this prompt |
 | `octave` | centre octave (bass 1-2, chords 3-4, melody 5) |
 | `velocity` | 1-127 base loudness into the synth |
 | `gain` | 0-1.5 mix level of the stem |

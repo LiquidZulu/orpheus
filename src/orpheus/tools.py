@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import automation, desk, drafts, effects, exports, instruments, paths, schema
+from . import automation, desk, drafts, effects, exports, fl, instruments, paths, schema
 from .composer import compose
 from .composer.drums import STYLE_NAMES
 from .drafts import Drafts, Edit, EditError
@@ -405,6 +405,9 @@ def _sounds() -> str:
     return "\n".join([
         "Synths, for parts.<part>.aux_patch, and their knobs (parts.<part>.synth.<knob>), as default "
         "(lowest..highest):", desk.catalog_text() or "none are installed",
+        *(["\nFrom the user's FL Studio, for parts.<part>.fl_sound, ahead of the instrument:",
+           *(f"{family}: {', '.join(names)}" for role in ("", "drums") for family, names in fl.families(role).items())]
+          if fl.available() else []),
         "\nInstruments, for parts.<part>.instrument:",
         *(f"{family}: {', '.join(names)}" for family, names in instruments.FAMILIES.items()),
         "\nKits, for parts.drums.instrument, or \"\" for the soundfont's: " + ", ".join(filter(None, instruments.KITS)),

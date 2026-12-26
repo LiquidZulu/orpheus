@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable
 from functools import lru_cache
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 from .. import automation, rng, schema, theory
 from ..automation import Automation
@@ -23,12 +24,23 @@ from . import parts as parts_mod
 from .clock import BEATS_PER_BAR, Clock, plan_clock
 
 
+class Sound(NamedTuple):
+    """What a part is played with: the first of these that is there."""
+    patch: str  # aux's, or ""
+    fl: str  # FL Studio's, or ""
+    instrument: str
+
+    @classmethod
+    def of(cls, part: dict) -> Sound:
+        return cls(*(str(part.get(key) or "") for key in ("aux_patch", "fl_sound", "instrument")))
+
+
 @dataclass
 class Stem:
     name: str  # the part's; or with another sound, in the sections that have one, that too
     part: str
     role: str  # which of schema.PLAYED it plays like
-    sound: tuple[str, str]  # (aux patch or "", instrument)
+    sound: Sound
     channel: int
     notes: list[Note]  # in beats at the average tempo
     gain: float
@@ -133,13 +145,13 @@ def plan_sections(spec: dict, clock: Clock) -> list[Section]:
     return out
 
 
-def _sound(section: Section, pname: str, usual: tuple[str, str]) -> tuple[str, str]:
+def _sound(section: Section, pname: str, usual: Sound) -> Sound:
     """What a part is played with in a section. An instrument by itself is meant to be
     heard, so no synth in its place."""
-    patch, instrument = (section.part(pname, k) for k in ("aux_patch", "instrument"))
-    if patch is None and instrument is None:
+    patch, fl, instrument = (section.part(pname, k) for k in ("aux_patch", "fl_sound", "instrument"))
+    if patch is None and fl is None and instrument is None:
         return usual
-    return patch or "", str(instrument) if instrument is not None else usual[1]
+    return Sound(patch or "", fl or "", str(instrument) if instrument is not None else usual.instrument)
 
 
 def _rotate(prog: list[str], k: int) -> list[str]:
@@ -386,7 +398,7 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         part = spec["parts"][pname]
         if not notes:
             return
-        usual = (str(part.get("aux_patch") or ""), str(part.get("instrument") or ""))
+        usual = Sound.of(part)
         # by the bar they are written in, before anything moves them about
         sounds = [_sound(section_at(sections, int(n.start // BEATS_PER_BAR)), pname, usual)
                   for n in notes]
@@ -398,14 +410,13 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         if h > 0 or f"parts.{pname}.humanize" in curves.curves:
             notes = humanize(notes, lambda beat: ctx.part(pname, "humanize", beat / BEATS_PER_BAR, h),
                              lambda bar: ctx.stream(bar, "humanize", pname))
-        by_sound: dict[tuple[str, str], list[Note]] = {}
+        by_sound: dict[Sound, list[Note]] = {}
         for n, sound in zip(notes, sounds):
             by_sound.setdefault(sound, []).append(n)
         for sound, own in by_sound.items():
             own.sort(key=lambda n: (n.start, n.pitch))
-            patch, instrument = sound
             stems.append(Stem(
-                name=pname if sound == usual else f"{pname}-{patch or instrument or 'kit'}",
+                name=pname if sound == usual else f"{pname}-{sound.patch or sound.fl or sound.instrument or 'kit'}",
                 part=pname, role=schema.role(spec, pname), sound=sound,
                 channel=channel, notes=own, gain=float(part.get("gain", 0.8)),
                 reverb=float(part.get("reverb", 0.0)), is_drums=is_drums,

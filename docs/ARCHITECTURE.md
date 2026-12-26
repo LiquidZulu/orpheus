@@ -192,6 +192,11 @@ SF2. **No recordings go into the crate**: the code that makes a sound is the pro
 free to use. New ones are levelled like the rest of their kind (`db` in `tones.py`), so that
 a part's `gain` means the same on all.
 
+Sounds of FL Studio (`fl.py`, `fl_import.py`, docs/FL.md) are optional, like aux patches: a part's
+`fl_sound` plays before its `instrument`, and not at all where it was not imported. Which it is
+gets decided in `takes._played_by`. An aux stem is always levelled by the `instrument`, or a
+song would change with what else is installed.
+
 ## Determinism
 
 - `rng.stream(*labels)` hashes label paths (video seed, cue id, cue seed,

@@ -273,7 +273,7 @@ function describeChange([path, value]) {
     `${laneName(l)} ${l.muted ? "muted" : l.kind === "code" ? "by code" : `curve of ${l.points.length}`}`).join(", ") : "no automation";
   if (path.endsWith(".look")) return "";
   if (rest === "role") return value ? `+ ${part}` : `without ${part}`;
-  if (part && `parts.${part}.role` in store.overrides && ["instrument", "aux_patch", "enabled"].includes(rest)) return "";
+  if (part && `parts.${part}.role` in store.overrides && ["instrument", "aux_patch", "fl_sound", "enabled"].includes(rest)) return "";
   if (path === "tempo.bpm") return "";
   if (path === "sections") return value.length
     ? `sections ${value.map((s) => Math.round(100 * s.share / sum(value, "share"))).join("/")}%` : "the form's sections";
@@ -282,7 +282,7 @@ function describeChange([path, value]) {
   if (rest === "chain") return value.length ? `${part}: ${value.map((e) => effectOf(e).label.toLowerCase() + (e.off ? " off" : "")).join(" → ")}` : `${part} without effects`;
   if (rest === "eq") return `${part || "master"} eq`;
   if (rest === "enabled") return `${part} ${value ? "on" : "off"}`;
-  if (rest === "aux_patch") return value ? `${part} ${value}` : "";
+  if (rest === "aux_patch" || rest === "fl_sound") return value ? `${part} ${value.replaceAll("_", " ")}` : "";
   if (rest === "instrument") return `${part} ${value.replaceAll("_", " ")}`;
   return `${part} ${rest.replaceAll("_", " ")} ${fmt(value)}`.trim();
 }
