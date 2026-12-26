@@ -1,0 +1,50 @@
+{
+  "orpheus": 1,
+  "name": "jippy-knock",
+  "description": "your best friend jippy at his slowest and most trap-adjacent: 808 sub, slow heavy backbeat, sixteenth hats with rolls, dark jazz chords chopped on pads, bells and ghostly voices. Late night, a little menacing.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 64, "max": 78},
+  "swing": 0.54,
+  "swing_grid": "16th",
+  "key": {"roots": ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"], "modes": ["minor", "phrygian"]},
+  "energy_curve": ["flat", "arc", "arc_break"],
+  "harmony": {
+    "progressions": [
+      ["i9", "bVImaj7"],
+      ["i7", "bIImaj7"],
+      ["i7", "v7"],
+      ["iv9", "i7"],
+      ["bVImaj7", "i9"],
+      ["bVImaj7", "bVIImaj7", "i9", "i9"],
+      ["i9", "bIIImaj7", "iv7", "bIImaj7"],
+      ["i7", "iv7", "bVImaj7", "v7"]
+    ],
+    "bars_per_chord": 1,
+    "extensions": 0.5,
+    "voicing": ["close", "shell"],
+    "contrast": 0.35
+  },
+  "parts": {
+    "chords": {"instrument": ["dusty_rhodes", "tape_piano", "soul_stab", "dusty_guitar"], "octave": [3, 3, 4], "pattern": ["chops", "chops", "sustained"], "velocity": 86, "humanize": 0.004, "gain": 0.95, "reverb": 0.2, "activation": 0.0, "strip": {"low_cut_hz": 150, "high_cut_hz": 7000, "width": 0.5}},
+    "pad": {"instrument": ["haze_pad", "vox_oohs", "vinyl_strings"], "octave": 3, "velocity": 50, "gain": 0.45, "reverb": 0.4, "activation": 0.0, "strip": {"low_cut_hz": 180, "width": 0.7}},
+    "bass": {"instrument": "sub_808", "octave": 2, "pattern": ["bounce", "bounce", "root"], "velocity": 92, "humanize": 0.0, "gain": 0.85, "reverb": 0.0, "activation": 0.25},
+    "chop": {"role": "melody", "enabled": true, "instrument": "vox_chop", "octave": 5, "density": [0.2, 0.3], "rest": 0.45, "motif_bars": 2, "variation": 0.12, "range": 8, "velocity": 74, "humanize": 0.004, "gain": 1.25, "reverb": 0.35, "activation": 0.45, "strip": {"low_cut_hz": 250, "width": 0.7}},
+    "melody": {"instrument": ["glass_bell", "tape_vibes", "breath_flute", "hollow_lead"], "octave": 5, "density": [0.25, 0.35], "rest": 0.45, "motif_bars": 2, "variation": 0.25, "range": 12, "velocity": 70, "humanize": 0.008, "gain": 0.85, "reverb": 0.4, "activation": 0.55},
+    "arp": {"enabled": false, "instrument": "glass_bell", "octave": 5, "rate": "16th", "pattern": "skip", "gain": 0.35, "reverb": 0.4, "activation": 0.75},
+    "drums": {"instrument": ["knock_kit", "boom_kit"], "style": "slow_knock", "intensity": 0.62, "humanize": 0.003, "fills": 0.15, "gain": 0.8, "reverb": 0.06, "activation": 0.35},
+    "texture": {"type": "vinyl", "gain": 0.07}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 34,
+      "lowpass_hz": 13000,
+      "reverb": 0.12,
+      "compress": 0.35,
+      "saturation": 0.35,
+      "wow_flutter": 0.08,
+      "pump": 0.1,
+      "eq": [{"type": "low_shelf", "hz": 45, "db": -4, "q": 0.7}, {"type": "peak", "hz": 620, "db": -4, "q": 0.7}]
+    }
+  },
+  "mix": {"master_gain": 0.9, "target_rms_db": -15}
+}
