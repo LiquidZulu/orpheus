@@ -70,7 +70,8 @@ drums = sophistication.
 
 - `swing`: 0.5 straight (electronic, orchestral, rock), 0.54-0.60 lofi
   head-nod, 0.62-0.68 full shuffle/jazz. If the hi-hats of the reference
-  sound "lazy", it's at least 0.56.
+  sound "lazy", it's at least 0.56. If instead the eighths are even and it is the
+  sixteenths between them that drag, set `swing_grid` to `16th`.
 - `tempo`: half-time feels halve the perceived bpm — lofi at 80 bpm
   *feels* like 40. Encode the *actual* bpm band of references.
 - `drums.style` is the groove skeleton; `intensity` is how ornamented it
@@ -109,12 +110,13 @@ Map the reference timbres to the closest General MIDI names (full list:
 | analog synth pad | `warm_pad`, `polysynth_pad`, `sweep_pad`, `halo_pad` |
 | string section | `string_ensemble_1` (brighter) / `string_ensemble_2` (darker) |
 | solo cello/violin line | `cello`, `violin`, `viola` |
-| 808 / sub bass | `synth_bass_1` or `synth_bass_2`, octave 1-2 |
+| 808 / sub bass | `sub_808` (crate), octave 2; `synth_bass_1` or `synth_bass_2`, octave 1-2 |
 | upright/fingered bass | `acoustic_bass`, `fingered_bass` |
 | plucky arps | `vibraphone`, `marimba`, `kalimba`, `orchestral_harp`, `koto` |
 | retro lead | `saw_lead`, `square_lead` |
 | choir/voices | `choir_aahs`, `voice_oohs`, `synth_voice` |
 | organ (church/rock) | `church_organ` / `rock_organ`, `drawbar_organ` |
+| anything off a record: loops, chops, dusty drums | the crate (AUTHORING.md): `dusty_rhodes`, `soul_stab`, `vox_chop`, `dusty_kit` ... with `chords.pattern` `chops` |
 | guitar (clean/nylon) | `clean_guitar`, `jazz_guitar`, `nylon_guitar` |
 
 GM patches are honest about what they are — lean into arrangements and

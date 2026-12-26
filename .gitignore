@@ -7,3 +7,5 @@ soundfonts/*.sf2
 soundfonts/*.sf3
 aux/*
 !aux/README.md
+fl/*
+!fl/README.md

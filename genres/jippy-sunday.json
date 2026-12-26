@@ -1,0 +1,50 @@
+{
+  "orpheus": 1,
+  "name": "jippy-sunday",
+  "description": "your best friend jippy on the bright side: warm major-seventh soul loops, jazz guitar, vibes and rhodes chopped on pads, round bass, dusty swung drums, happy sung chops. Easygoing, sunny, unhurried.",
+  "soundfont": "generaluser",
+  "tempo": {"min": 80, "max": 96},
+  "swing": 0.57,
+  "swing_grid": "16th",
+  "key": {"roots": ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"], "modes": ["major"]},
+  "energy_curve": ["flat", "flat", "arc"],
+  "harmony": {
+    "progressions": [
+      ["Imaj9", "IVmaj7"],
+      ["Imaj7", "ii9"],
+      ["IVmaj7", "iii7"],
+      ["Imaj9", "vi9"],
+      ["IVmaj7", "bVII9"],
+      ["ii9", "V9", "Imaj9", "vi9"],
+      ["IVmaj7", "iii7", "ii9", "Imaj7"],
+      ["Imaj7", "bIIImaj7", "IVmaj7", "ii9"]
+    ],
+    "bars_per_chord": 1,
+    "extensions": 0.5,
+    "voicing": ["close", "close", "shell"],
+    "contrast": 0.3
+  },
+  "parts": {
+    "chords": {"instrument": ["dusty_guitar", "dusty_rhodes", "tape_vibes", "tape_piano", "soul_stab"], "octave": [3, 4, 4], "pattern": ["chops", "chops", "chops", "stabs"], "velocity": 82, "humanize": 0.006, "gain": 0.8, "reverb": 0.14, "activation": 0.0, "strip": {"low_cut_hz": 130, "width": 0.5}},
+    "pad": {"instrument": ["vox_aahs", "vinyl_strings", "vox_oohs"], "octave": 3, "velocity": 46, "gain": 0.3, "reverb": 0.3, "activation": 0.2, "strip": {"low_cut_hz": 180, "high_cut_hz": 6000, "width": 0.6}},
+    "bass": {"instrument": ["finger_bass", "finger_bass", "upright_thump"], "octave": 2, "pattern": ["bounce", "bounce", "root_fifth"], "velocity": 88, "humanize": 0.008, "gain": 1.0, "reverb": 0.0, "activation": 0.2},
+    "chop": {"role": "melody", "enabled": true, "instrument": "vox_chop", "octave": 5, "density": [0.3, 0.4], "rest": 0.4, "motif_bars": [1, 2], "variation": 0.12, "range": 10, "velocity": 76, "humanize": 0.004, "gain": 1.1, "reverb": 0.2, "activation": 0.4, "strip": {"low_cut_hz": 250, "width": 0.6}},
+    "melody": {"instrument": ["breath_flute", "tape_vibes", "glass_bell", "muted_trumpet"], "octave": 5, "density": [0.35, 0.45], "rest": 0.45, "motif_bars": 2, "variation": 0.25, "range": 12, "velocity": 72, "humanize": 0.012, "gain": 0.6, "reverb": 0.28, "activation": 0.6},
+    "arp": {"enabled": false, "instrument": "tape_vibes", "octave": 5, "rate": "8th", "pattern": "updown", "gain": 0.4, "activation": 0.7},
+    "drums": {"instrument": ["dusty_kit", "dusty_kit", "knock_kit"], "style": "dusty_bounce", "intensity": 0.6, "humanize": 0.006, "fills": 0.12, "gain": 0.95, "reverb": 0.05, "activation": 0.3},
+    "texture": {"type": "vinyl", "gain": 0.1}
+  },
+  "fx": {
+    "master": {
+      "highpass_hz": 36,
+      "lowpass_hz": 12000,
+      "reverb": 0.1,
+      "compress": 0.3,
+      "saturation": 0.3,
+      "wow_flutter": 0.16,
+      "pump": 0.0,
+      "eq": [{"type": "peak", "hz": 950, "db": -4.5, "q": 0.6}]
+    }
+  },
+  "mix": {"master_gain": 0.9, "target_rms_db": -15}
+}

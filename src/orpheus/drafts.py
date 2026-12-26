@@ -203,7 +203,7 @@ class Edit:
         # a sound brings its own knobs, and a list its entries
         stages = [[], [], [], []]
         for path in values:
-            stages[0 if path.endswith(".role") else 1 if path.endswith((".aux_patch", ".instrument")) or path == "energy_curve" else
+            stages[0 if path.endswith(".role") else 1 if path.endswith(SOUNDS) or path == "energy_curve" else
                    2 if path.endswith((".chain", ".eq")) or path == "sections" else 3].append(path)
         for stage in stages:
             for path in stage:
@@ -229,8 +229,8 @@ class Edit:
                 if path == "energy_curve" and self.spec["sections"]:
                     self._put("sections", [])
                     self.notes.append("the song has the sections of that form now, not its own")
-                if path.endswith(".instrument"):
-                    self._plays_instrument(path, values)
+                if path.endswith(".instrument") or (path.endswith(SOUNDS) and value):
+                    self._makes_way(path, values)
                 self._look_again()
                 done[path] = (was, self.value(path))
                 if self.lane(path) and not self.lane(path)["muted"]:
@@ -395,12 +395,16 @@ class Edit:
         for p in [p for p in self.overrides if p.startswith(knobs)]:
             del self.overrides[p]
 
-    def _plays_instrument(self, path: str, values: Overrides) -> None:
-        patch = path.removesuffix("instrument") + "aux_patch"
-        if patch not in values and self.value(patch):
-            self._drop_knobs(patch, "")
-            self._put(patch, "")
-            self.notes.append(f"{patch} is now \"\", or the synth would play instead")
+    def _makes_way(self, path: str, values: Overrides) -> None:
+        """What was picked is meant to be heard, so nothing that would play in its place."""
+        part, _, picked = path.rpartition(".")
+        for key in SOUNDS[:SOUNDS.index(f".{picked}")]:
+            before = part + key
+            if before not in values and self.value(before):
+                if key == ".aux_patch":
+                    self._drop_knobs(before, "")
+                self._put(before, "")
+                self.notes.append(f"{before} is now \"\", or that would play instead")
 
     def _keeps_lanes(self, path: str, old: list[dict], new: list[dict]) -> None:
         for lane in self.lanes:
@@ -471,6 +475,8 @@ def _checked(setting: dict, value: object, duration: float = 0) -> object:
 
 
 _NOTHING = (None, "", [], {})
+# what a part is played with: the first that is set and there
+SOUNDS = (".aux_patch", ".fl_sound", ".instrument")
 
 
 def same(a: object, b: object) -> bool:

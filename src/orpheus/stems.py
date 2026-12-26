@@ -87,13 +87,13 @@ class GmStem(SectionedStem):
     trim = 1.0
 
     def __init__(self, scheduler: Scheduler, stem, bpm: float, frames: int, marks: tuple[int, ...],
-                 sf2: Path, knobs: dict):
+                 sf2: Path, program: int, knobs: dict):
         super().__init__(scheduler, stem, bpm, frames, marks)
-        self._sf2 = sf2
+        self._sf2, self.program = sf2, program
         self._generators = synth.generators(knobs)
         self._moving = synth.moving(knobs)
         self.key = digest(paths.ENGINE_VERSION, "gm", json.dumps(self.notes), frames, marks,
-                          stem.program, stem.channel, sf2, synth.GAIN,
+                          program, stem.channel, sf2, synth.GAIN,
                           self._generators, *((g, scale, c.key) for g, scale, c in self._moving))
         self.plan()
 
@@ -112,7 +112,7 @@ class GmStem(SectionedStem):
     def _renderer(self, a: int, b: int):
         def make(tmp: Path) -> None:
             heard = [n for n in self.notes if n[0] < b and n[1] > a - RELEASE_S * SR]
-            synth.render(self._sf2, heard, a, b - a, self.stem.program,
+            synth.render(self._sf2, heard, a, b - a, self.program,
                          self.stem.channel, self._generators, self._moving, tmp)
         return make
 
@@ -158,7 +158,7 @@ class AuxStem(SectionedStem):
         """`skip_silence`: start a section at its first note, if nothing can be
         heard before that. Phases and noise then start elsewhere."""
         super().__init__(scheduler, stem, bpm, frames, marks)
-        self._gm = gm
+        self._gm, self.program = gm, gm.program
         self._skip_silence = skip_silence
         self._as_written = AuxStem(scheduler, stem, bpm, duration, frames, marks, patch,
                                    gm, {}, skip_silence) if knobs else self

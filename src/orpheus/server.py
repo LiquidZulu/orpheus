@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import backends, cache, desk, exports, gm, kernel, mcp, paths, schema
+from . import backends, cache, desk, exports, fl, instruments, kernel, mcp, paths, schema
 from .drafts import Drafts
 from .exports import safe_name
 from .pages import Pages
@@ -151,7 +151,9 @@ class Handler(BaseHTTPRequestHandler):
             "patches": desk.patches(),
             "effects": desk.effect_table(),
             "chunk": {"default": CHUNK_S, "min": CHUNK_LIMITS[0], "max": CHUNK_LIMITS[1]},
-            "instruments": gm.FAMILIES,
+            "instruments": instruments.FAMILIES,
+            "kits": instruments.KITS,
+            "fl": {"families": {**fl.families(""), **fl.families("drums")}},
             "soundfonts": sorted(paths.soundfonts().keys()),
         })
 

@@ -13,8 +13,9 @@ from collections import Counter
 from collections.abc import Callable
 from functools import lru_cache
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
-from .. import automation, gm, rng, schema, theory
+from .. import automation, rng, schema, theory
 from ..automation import Automation
 from ..midi import Note
 from . import drums as drums_mod
@@ -23,13 +24,23 @@ from . import parts as parts_mod
 from .clock import BEATS_PER_BAR, Clock, plan_clock
 
 
+class Sound(NamedTuple):
+    """What a part is played with: the first of these that is there."""
+    patch: str  # aux's, or ""
+    fl: str  # FL Studio's, or ""
+    instrument: str
+
+    @classmethod
+    def of(cls, part: dict) -> Sound:
+        return cls(*(str(part.get(key) or "") for key in ("aux_patch", "fl_sound", "instrument")))
+
+
 @dataclass
 class Stem:
     name: str  # the part's; or with another sound, in the sections that have one, that too
     part: str
     role: str  # which of schema.PLAYED it plays like
-    sound: tuple[str, str]  # (aux patch or "", instrument)
-    program: int
+    sound: Sound
     channel: int
     notes: list[Note]  # in beats at the average tempo
     gain: float
@@ -82,10 +93,17 @@ class Composition:
     form: dict[str, list[str]] | None = None  # letter -> progression
 
 
-def swing_time(t: float, swing: float) -> float:
-    """Delay off-beat eighths. swing 0.5 = straight, 0.66 = triplet feel."""
+def swing_time(t: float, swing: float, grid: str = "8th") -> float:
+    """Delay off-beat eighths. swing 0.5 = straight, 0.66 = triplet feel. On a 16th grid
+    it is the second of each pair of sixteenths that comes late, as on an MPC, and what
+    lies between them, such as a roll, bends along; the eighths stay where they are."""
     if swing <= 0.5:
         return t
+    if grid == "16th":
+        eighth = math.floor(t * 2 + 1e-6) / 2
+        x = (t - eighth) * 2
+        bent = x * 2 * swing if x < 0.5 else swing + (x - 0.5) * 2 * (1 - swing)
+        return eighth + bent / 2
     frac = t - math.floor(t)
     if abs(frac - 0.5) < 1e-6:
         return math.floor(t) + swing
@@ -127,13 +145,13 @@ def plan_sections(spec: dict, clock: Clock) -> list[Section]:
     return out
 
 
-def _sound(section: Section, pname: str, usual: tuple[str, str]) -> tuple[str, str]:
+def _sound(section: Section, pname: str, usual: Sound) -> Sound:
     """What a part is played with in a section. An instrument by itself is meant to be
     heard, so no synth in its place."""
-    patch, instrument = (section.part(pname, k) for k in ("aux_patch", "instrument"))
-    if patch is None and instrument is None:
+    patch, fl, instrument = (section.part(pname, k) for k in ("aux_patch", "fl_sound", "instrument"))
+    if patch is None and fl is None and instrument is None:
         return usual
-    return patch or "", str(instrument) if instrument is not None else usual[1]
+    return Sound(patch or "", fl or "", str(instrument) if instrument is not None else usual.instrument)
 
 
 def _rotate(prog: list[str], k: int) -> list[str]:
@@ -363,13 +381,13 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
     timeline, progression, form, chord_in = build_chord_timeline(
         spec, bars, base, root_pc, mode_at, sections, at)
 
-    swing = float(spec.get("swing", 0.5))
+    swing, swing_grid = float(spec.get("swing", 0.5)), spec["swing_grid"]
     ctx = parts_mod.Ctx(
         spec=spec, bars=bars, sections=sections, timeline=timeline,
         root_pc=root_pc, mode_at=mode_at, at=at,
         base_labels=base, chord_at=lambda b: chord_at(timeline, b), chord_in=chord_in,
         energy_at=energy_at, mood_at=mood_at,
-        swing_time=lambda tt: swing_time(tt, at("swing", tt / BEATS_PER_BAR, swing)),
+        swing_time=lambda tt: swing_time(tt, at("swing", tt / BEATS_PER_BAR, swing), swing_grid),
         section_at=lambda b: section_at(sections, b),
     )
 
@@ -380,7 +398,7 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         part = spec["parts"][pname]
         if not notes:
             return
-        usual = (str(part.get("aux_patch") or ""), str(part.get("instrument") or ""))
+        usual = Sound.of(part)
         # by the bar they are written in, before anything moves them about
         sounds = [_sound(section_at(sections, int(n.start // BEATS_PER_BAR)), pname, usual)
                   for n in notes]
@@ -392,15 +410,14 @@ def compose(spec: dict, cue: dict, video_seed: str, curves: Automation, clock: C
         if h > 0 or f"parts.{pname}.humanize" in curves.curves:
             notes = humanize(notes, lambda beat: ctx.part(pname, "humanize", beat / BEATS_PER_BAR, h),
                              lambda bar: ctx.stream(bar, "humanize", pname))
-        by_sound: dict[tuple[str, str], list[Note]] = {}
+        by_sound: dict[Sound, list[Note]] = {}
         for n, sound in zip(notes, sounds):
             by_sound.setdefault(sound, []).append(n)
         for sound, own in by_sound.items():
             own.sort(key=lambda n: (n.start, n.pitch))
-            patch, instrument = sound
             stems.append(Stem(
-                name=pname if sound == usual else f"{pname}-{patch or instrument or 'kit'}",
-                part=pname, role=schema.role(spec, pname), sound=sound, program=0 if is_drums else gm.program(instrument),
+                name=pname if sound == usual else f"{pname}-{sound.patch or sound.fl or sound.instrument or 'kit'}",
+                part=pname, role=schema.role(spec, pname), sound=sound,
                 channel=channel, notes=own, gain=float(part.get("gain", 0.8)),
                 reverb=float(part.get("reverb", 0.0)), is_drums=is_drums,
             ))

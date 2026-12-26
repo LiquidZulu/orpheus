@@ -10,8 +10,8 @@ from ..midi import Note
 
 BEATS_PER_BAR = 4
 PATTERNS = {
-    "chords": ["sustained", "stabs", "pulse", "arpeggio", "strum"],
-    "bass": ["root", "root_fifth", "pulse", "walk", "arp"],
+    "chords": ["sustained", "stabs", "pulse", "arpeggio", "strum", "chops"],
+    "bass": ["root", "root_fifth", "pulse", "walk", "arp", "bounce"],
     "arp": ["up", "down", "updown", "pedal", "skip", "random"],
 }
 
@@ -94,6 +94,28 @@ def gen_pad(ctx: Ctx, name: str = "pad") -> list[Note]:
     return notes
 
 
+# Two bars of a loop cut up on pads, in sixteenths: `x` plays the chord, `o` softer, `-` cuts it
+# off. Two are at another pitch, like a sample played on another pad: `u` is the same chord some
+# steps up or down, `a` the one to come from right beside it. Each holds until the next.
+_CHOPS = [
+    "x.......u.....a.x.......u...x...",
+    "x.....x...u.....x.....x...u...a.",
+    "x...x...u.......x...x...u..x..a.",
+    "x.......x...u...x..x....u.-.a...",
+    "x..x..u.........x..x..u...x.a...",
+    "x.............o.u.......x...-.a.",
+    "x......x....u...x......x....u.a.",
+    "x.....-.x...o...x.....-.u.....a.",
+]
+
+
+def _chop_hits(cut: str, bar: int) -> list[tuple[float, float, str]]:
+    """What is played in one of the bars: (beat, length, how)."""
+    steps = cut[bar % 2 * 16:][:16]
+    at = [i for i, c in enumerate(steps) if c != "."]
+    return [(i / 4, (end - i) / 4, steps[i]) for i, end in zip(at, [*at[1:], 16]) if steps[i] != "-"]
+
+
 def gen_chords(ctx: Ctx, name: str = "chords") -> list[Note]:
     voicing = str(ctx.spec["harmony"].get("voicing", "close"))
     notes: list[Note] = []
@@ -143,6 +165,21 @@ def gen_chords(ctx: Ctx, name: str = "chords") -> list[Note]:
                 notes.append(Note(tt, 0.55, seq[k % len(seq)], round(v * 0.9)))
                 k += 1
                 t += 0.5
+        elif pattern == "chops":
+            section = ctx.section_at(start_bar)
+            # cut the same way in all sections of one kind, like a loop that comes back
+            r = rng.stream(*ctx.base_labels, name, "chops", section.material)
+            cut, away = r.choice(_CHOPS), r.choice((-2, -1, 1, 1, 2))
+            up = r.choice((5, 5, 3, -2, -5))  # which go with the root still in the bass
+            for bar in range(start_bar, end_bar):
+                ends = bar + 1 >= section.start_bar + section.bars
+                to = chord if ends else ctx.chord_at(bar + 1)
+                coming = theory.voice_chord(to, octave, voicing, voiced)
+                for beat, length, how in _chop_hits(cut, ctx.local(bar)):
+                    at, off = (ctx.swing_time(bar * BEATS_PER_BAR + b) for b in (beat, beat + length))
+                    for p in ([p + away for p in coming] if how == "a" else
+                              [p + up for p in voiced] if how == "u" else voiced):
+                        notes.append(Note(at, off - at - 0.02, p, round(v * 0.7) if how == "o" else v))
         elif pattern == "strum":
             for bar in range(start_bar, end_bar):
                 t = bar * BEATS_PER_BAR
@@ -152,6 +189,14 @@ def gen_chords(ctx: Ctx, name: str = "chords") -> list[Note]:
             for p in voiced:
                 notes.append(Note(s0, span - 0.1, p, v))
     return notes
+
+
+# Two bars of a bass that sits with a hip-hop kick: (beat, length, what), where `r` is the
+# root, `o` its octave or the fifth, and `n` a step on the way to the next chord.
+_BOUNCE = [
+    [(0.0, 1.5, "r"), (1.75, 0.22, "r"), (2.0, 1.2, "r"), (3.5, 0.45, "n")],
+    [(0.0, 1.2, "r"), (1.75, 0.65, "o"), (2.5, 0.9, "r"), (3.75, 0.24, "n")],
+]
 
 
 def gen_bass(ctx: Ctx, name: str = "bass") -> list[Note]:
@@ -206,6 +251,14 @@ def gen_bass(ctx: Ctx, name: str = "bass") -> list[Note]:
                 for i, p in enumerate(seq):
                     t = ctx.swing_time(b0 + i)
                     notes.append(Note(t, 0.9, p, round(v * (1 if i == 0 else 0.85))))
+            elif pattern == "bounce":
+                target = root_pitch(nxt, end_bar) if bar == end_bar - 1 else root
+                target += 12 * round((root - target) / 12)  # the nearest one
+                for beat, length, what in _BOUNCE[ctx.local(bar) % 2]:
+                    p = {"r": root, "o": r.choice([root + 12, fifth, fifth]),
+                         "n": target + r.choice([-1, 1, -2] if target != root else [-5, -2, 0])}[what]
+                    notes.append(Note(ctx.swing_time(b0 + beat), length, p,
+                                      round(v * (1 if beat == 0 else 0.9 if what == "r" else 0.82))))
             else:
                 notes.append(Note(b0, BEATS_PER_BAR - 0.1, root, v))
     return notes

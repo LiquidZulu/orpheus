@@ -25,6 +25,7 @@ GENRE_DEFAULTS: dict[str, Any] = {
     "soundfont": "generaluser",
     "tempo": {"min": 72, "max": 96},
     "swing": 0.5,
+    "swing_grid": "8th",  # or "16th": which notes swing moves
     "key": {"roots": ["C"], "modes": ["minor"]},
     "energy_curve": "arc",
     "sections": [],  # what the song is made of, if not one of FORMS
@@ -63,7 +64,7 @@ GENRE_DEFAULTS: dict[str, Any] = {
             "humanize": 0.01, "gain": 0.5, "reverb": 0.4, "activation": 0.55,
         },
         "drums": {
-            "enabled": True, "style": "lofi_hiphop", "intensity": 0.7,
+            "enabled": True, "instrument": "", "style": "lofi_hiphop", "intensity": 0.7,
             "humanize": 0.02, "fills": 0.4, "gain": 0.9, "reverb": 0.08,
             "activation": 0.3,
         },
@@ -102,7 +103,7 @@ MAX_SECTIONS = 24
 # What may be different about a part in one section, and which parts have it
 # (None: all with notes), by their role.
 SECTION_PART: dict[str, tuple[str, ...] | None] = {
-    "enabled": None, "instrument": ("pad", "chords", "bass", "arp", "melody"), "aux_patch": None,
+    "enabled": None, "instrument": None, "aux_patch": None, "fl_sound": None,
     "gain": None, "octave": ("pad", "chords", "bass", "arp", "melody"),
     "pattern": ("chords", "bass", "arp"), "style": ("drums",)}
 
@@ -132,6 +133,8 @@ TOGGLES: dict[str, bool] = {"skip_aux_silence": True, "exact_sections": False, "
 # `role` is the one of these that they play like.
 PLAYED = ["pad", "chords", "bass", "arp", "melody", "drums"]
 MAX_ADDED = 16
+
+SWING_GRIDS = ("8th", "16th")
 
 # modes ordered bright -> dark, used by the tension macro
 _MODE_DARKNESS = ["lydian", "major", "ionian", "mixolydian", "dorian",
@@ -273,7 +276,7 @@ def _clamp_path(spec: dict, dotted: str, lo: float, hi: float,
 
 
 def _sanitize(spec: dict, warnings: list[str]) -> dict:
-    from . import effects  # needs the composer, which needs this
+    from . import effects, instruments  # effects needs the composer, which needs this
     for dotted, (lo, hi) in _CLAMPS.items():
         _clamp_path(spec, dotted, lo, hi, warnings)
     master = spec["fx"]["master"]
@@ -291,6 +294,9 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
         part["chain"] = effects.clean(part.get("chain"), f"parts.{pname}.chain", pname,
                                       played(spec), warnings)
         part["look"] = automation.look(part.get("look"), f"parts.{pname}.look", warnings)
+        if part.get("role", pname) == "drums" and (kit := part.get("instrument") or "") not in instruments.KITS:
+            warnings.append(f"parts.{pname}.instrument: there is no kit '{kit}'; using the soundfont's")
+            part["instrument"] = ""
     t = spec.get("tempo", {})
     if isinstance(t, dict):
         t["min"] = min(220, max(40, float(t.get("min", 72))))
@@ -301,6 +307,9 @@ def _sanitize(spec: dict, warnings: list[str]) -> dict:
             warnings.append(f"tempo.bpm: expected a number from 30 to 260, got {held!r}")
             held = None
         t["bpm"] = held
+    if spec["swing_grid"] not in SWING_GRIDS:
+        warnings.append(f"swing_grid: it is one of {', '.join(SWING_GRIDS)}, not {spec['swing_grid']!r}")
+        spec["swing_grid"] = SWING_GRIDS[0]
     spec["sections"] = _sections(spec.get("sections"), warnings, roles(spec))
     progs = spec.get("harmony", {}).get("progressions")
     if not progs or not isinstance(progs, list):
@@ -368,7 +377,7 @@ def section_parts(given: Any, where: str, warnings: list[str],
                   parts_: dict[str, str]) -> dict[str, dict]:
     """What is different about the parts in a section, without what is wrong. `parts_`:
     those of the song (`roles`)."""
-    from . import gm
+    from . import instruments
     from .composer import drums, parts
     if given is None:
         return {}
@@ -395,10 +404,10 @@ def section_parts(given: Any, where: str, warnings: list[str],
                 wrong = None if isinstance(v, bool) else f"expected true or false, got {v!r}"
             elif key == "instrument":
                 try:
-                    gm.program(v)
+                    instruments.check(v, like)
                 except ValueError as e:
                     wrong = str(e)
-            elif key == "aux_patch":
+            elif key in ("aux_patch", "fl_sound"):
                 wrong = None if isinstance(v, str) else f"expected a name, got {v!r}"
             elif key in options:
                 known = options[key](like)

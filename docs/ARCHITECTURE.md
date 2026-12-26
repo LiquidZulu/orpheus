@@ -182,6 +182,21 @@ rounding, and a change to the master must keep it so (`block::stems`):
 They are mixed straight into the WAVs, 10 s at a time, from the tracks in the cache; only
 those pass through the scheduler, after whatever is being listened to.
 
+## Instruments
+
+A part's `instrument` is a name (`instruments.py`): of General MIDI, played from the song's
+soundfont, or of the crate (`crate/`), orpheus's own sounds. Those are synthesized in numpy,
+each into a soundfont of its own the first time it is played (`build/crate/<version>/`), and
+from there on they are like any other: the same knobs, cuts and cache. `soundfont.py` writes
+SF2. **No recordings go into the crate**: the code that makes a sound is the proof that it is
+free to use. New ones are levelled like the rest of their kind (`db` in `tones.py`), so that
+a part's `gain` means the same on all.
+
+Sounds of FL Studio (`fl.py`, `fl_import.py`, docs/FL.md) are optional, like aux patches: a part's
+`fl_sound` plays before its `instrument`, and not at all where it was not imported. Which it is
+gets decided in `takes._played_by`. An aux stem is always levelled by the `instrument`, or a
+song would change with what else is installed.
+
 ## Determinism
 
 - `rng.stream(*labels)` hashes label paths (video seed, cue id, cue seed,
@@ -249,6 +264,8 @@ address in `Host`, gets a 403. Keep that, since agents' tools write files.
 ## Extending
 
 - New drum style: one template dict in `composer/drums.py`.
+- New sound in the crate: a function and an entry in `crate/tones.py` or `crate/drums.py`, and its
+  name in `crate/__init__.py`.
 - New texture: one function in `textures.py` + registry entry, and its
   name in `takes.TEXTURE_KINDS`.
 - New button in the page: if it does more than set something, a tool in `tools.py` too.

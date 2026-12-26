@@ -101,6 +101,7 @@ describe what defines the style.
   "soundfont": "generaluser",
   "tempo": {"min": 72, "max": 96},
   "swing": 0.5,
+  "swing_grid": "8th",
   "key": {"roots": ["C"], "modes": ["minor"]},
   "energy_curve": "arc",
   "harmony": {
@@ -122,6 +123,7 @@ describe what defines the style.
 | `soundfont` | `"generaluser"` (default, balanced GM set), `"fluid"` (FluidR3, brighter), or a name of any `.sf2` dropped into `soundfonts/` |
 | `tempo` | bpm range; the cue's `energy` picks a point inside it |
 | `swing` | 0.5 = straight, 0.58 = lazy hip-hop, 0.66 = full triplet shuffle (max 0.75) |
+| `swing_grid` | `"8th"` (default): off-beat eighths come late, as in jazz and lofi. `"16th"`: every second sixteenth does, as on an MPC: boom bap, trap, anything with busy hats. 0.54-0.58 is a nod, 0.6+ a stumble |
 | `key.roots` | note names the engine may choose from: `C C# Db D ... B` |
 | `key.modes` | from: `major ionian minor aeolian dorian phrygian lydian mixolydian harmonic_minor melodic_minor`. Cue `tension` picks darker ones from this list |
 | `energy_curve` | `arc` (intro→build→peak→outro), `arc_break` (arc with a mid-piece breakdown and a returning peak: the electronic-score shape), `flat`, `rise`, `fall` |
@@ -151,7 +153,7 @@ closely can have its own instead, in its `overrides`:
 - `energy`, `tension`, `brightness` (0..1): a mood of its own. Left out, it follows the cue's.
 - `parts`: what is different about a part here, such as
   `{"melody": {"instrument": "flute", "octave": 6}, "drums": {"enabled": false}}`. It takes
-  `enabled` (true: plays whatever the energy; false: silent), `instrument` or `aux_patch`,
+  `enabled` (true: plays whatever the energy; false: silent), `instrument`, `fl_sound` or `aux_patch`,
   `gain`, `octave`, `pattern` (chords, bass, arp) and `style` (drums). What isn't there is as
   in the song. A part that is off in the song can play in one section this way.
 - Instruments beyond the six parts: add a part to the cue's `parts`, under any name (a-z, 0-9,
@@ -212,8 +214,9 @@ Seven stems: `chords`, `pad`, `bass`, `melody`, `arp`, `drums`,
 | key | meaning |
 |---|---|
 | `enabled` | hard on/off |
-| `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`) |
+| `instrument` | General MIDI name — run `orpheus instruments` for all 128 (e.g. `electric_piano_1`, `string_ensemble_1`, `synth_bass_1`, `saw_lead`, `cello`, `orchestral_harp`), or one of the *crate*, below. For `drums`: a kit of the crate, or `""` for the soundfont's |
 | `aux_patch` | *optional*: name of an auxlang patch (`aux/patches/<name>.js`) used instead of the GM instrument when the optional aux backend is installed (docs/AUX.md). Always set a sensible GM `instrument` too — it is the universal fallback. Omit this key unless the user says aux patches exist |
+| `fl_sound` | *optional*: a sound of the user's own FL Studio (docs/FL.md), used instead of the instrument if it was imported. Omit this key unless the user says so, or a list of them is at the end of this prompt |
 | `octave` | centre octave (bass 1-2, chords 3-4, melody 5) |
 | `velocity` | 1-127 base loudness into the synth |
 | `gain` | 0-1.5 mix level of the stem |
@@ -251,12 +254,25 @@ defaults are the sound as its maker meant it.
   Reach for it when a cue needs it: to bring a part forward, use `compressor`
   before a higher `gain`.
 
+The **crate** has orpheus's own sounds, for music that is made of samples. They are
+synthesized and free for any use, and sound the same whatever `soundfont` is:
+
+| | |
+|---|---|
+| keys | `dusty_rhodes`, `tape_piano`, `tape_vibes`, `glass_bell`, `dusty_guitar` (jazz guitar, neck pickup) |
+| bass | `upright_thump`, `finger_bass`, `sub_808` (a kick that rings: `octave` 2, or 1 for what only a subwoofer has) |
+| chops | `vox_chop` (sung syllables from one sample, so faster when higher; another on each key), `soul_stab` (strings, horns and voices off a record), `horn_stab` |
+| pads, leads | `vinyl_strings`, `vox_oohs`, `vox_aahs`, `haze_pad`, `breath_flute`, `hollow_lead` |
+| kits | `dusty_kit` (a break through an old sampler), `boom_kit` (analog, long kick), `knock_kit` (tight, clean, modern) |
+
 Part-specific keys:
 
 - `chords.pattern`: `sustained`, `stabs` (offbeat comps), `pulse`
-  (8th-note chugs), `arpeggio`, `strum`.
+  (8th-note chugs), `arpeggio`, `strum`, `chops` (a loop cut up on pads: held until the next
+  cut, two bars long, with passing chords; for anything sample-based).
 - `bass.pattern`: `root`, `root_fifth`, `pulse` (8ths), `walk` (jazz
-  quarter walk), `arp`.
+  quarter walk), `arp`, `bounce` (hip-hop: with the kick, two bars long, leading on to
+  the next chord).
 - `melody`: `density` 0-1 (notes per beat), `rest` 0-1 (chance a phrase
   slot is silence; a breathing, phrase-and-answer lead is ≈ 0.3-0.5), `motif_bars` 1-4,
   `variation` 0-1 (how much the motif mutates), `range` in semitones.
@@ -267,7 +283,9 @@ Part-specific keys:
   one in breakdowns, take on a rhythmic gate (e.g. x.xx) and breathe at
   phrase ends. 0 = one fixed pattern throughout.
 - `drums.style`: `lofi_hiphop`, `boom_bap`, `four_floor`, `half_time`,
-  `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`.
+  `downtempo`, `ambient_pulse`, `brush_jazz`, `rock_backbeat`, `none`; and two loops of two
+  bars, best with `swing_grid` `16th`: `dusty_bounce` (jazz-sampled boom bap, 80-96 bpm) and
+  `slow_knock` (a trap kit with hat rolls, 64-80 bpm).
   `intensity` 0-1 adds ghost notes/extra hats as it rises; `fills` 0-1
   controls phrase-end fills.
 - `drums.grid`: a pattern of your own instead of a `style`. One line of 16

@@ -24,6 +24,10 @@ Once the renderer is merged into auxlang's `main`, skip the branch:
 
 **auxlang moved, or a new machine:** `orpheus aux-build ~/path/to/auxlang`, once.
 
+## FL Studio has a new version
+
+If you play its sounds: `orpheus fl-import <its folder>` again (docs/FL.md).
+
 ## Something is wrong
 
 | You see | Do |

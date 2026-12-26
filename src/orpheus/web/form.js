@@ -492,16 +492,19 @@ const form = {
     const option = (value, text) => el("option", { value, textContent: text.replaceAll("_", " ") });
     const add = el("select", { className: "add", "aria-label": "Add a part" }, option("", "+ add a part…"),
       ...(catalog.patches.length ? [el("optgroup", { label: "Synths" }, ...catalog.patches.map((p) => option(`${p.kit ? "kit" : "synth"}:${p.name}`, p.name)))] : []),
+      ...instrumentOptions(true, (name, text) => option(`drums:${name}`, text)),
       ...Object.entries(catalog.instruments).map(([label, names]) =>
         el("optgroup", { label }, ...names.map((n) => option(`${label}:${n}`, n)))),
-      el("optgroup", { label: "Drums" }, option("kit:", "soundfont kit")));
+      ...flOptions(catalog, (n, text) => option(`fl:${n}`, text)));
     add.addEventListener("change", () => {
       const [kind, sound] = add.value.split(":");
       add.value = "";
       const patch = kind === "kit" || kind === "synth";
+      const bought = kind === "fl" && Object.entries(catalog.fl.families).find(([, names]) => names.includes(sound))[0];
       this.addPart(i, sound || "drum_kit", {
-        role: kind === "kit" ? "drums" : ROLE_OF[kind] || "melody",
-        ...(patch ? sound && { aux_patch: sound } : { instrument: sound }) });
+        role: kind === "kit" || kind === "drums" || bought && bought.endsWith("kits") ? "drums"
+          : ROLE_OF[bought || kind] || "melody",
+        ...(patch ? { aux_patch: sound } : bought ? { fl_sound: sound } : { instrument: sound }) });
     });
     return add;
   },
@@ -527,7 +530,7 @@ const form = {
     const usual = ["gain", "octave", "velocity", "reverb", "activation", "humanize"]
       .filter((k) => catalog.roles[role][k] !== undefined).map((k) => [`parts.${name}.${k}`, catalog.roles[role][k]]);
     store.setAll({ [`parts.${name}.role`]: role, ...Object.fromEntries(usual),
-                   ...this.stripped(name, ["enabled", "gain", "aux_patch"]) });
+                   ...this.stripped(name, ["enabled", "gain", "aux_patch", "fl_sound"]) });
   },
 
   removePart(name) {
@@ -556,14 +559,15 @@ const form = {
       () => String(own("enabled") ?? ""), (v) => store.set(path("enabled"), v ? v === "true" : undefined));
     const sound = menu("sound", [option("", "usual sound"),
       ...(source.patches.length ? [el("optgroup", { label: "Synths" }, ...source.patches.map((p) => option(`synth:${p}`, p)))] : []),
-      ...(source.instrument ? Object.entries(catalog.instruments).map(([label, names]) =>
-        el("optgroup", { label }, ...names.map((n) => option(`instrument:${n}`, n)))) : [option("instrument:", "soundfont kit")])],
-      () => (own("aux_patch") ? `synth:${own("aux_patch")}` : own("instrument") !== undefined ? `instrument:${own("instrument")}`
+      ...instrumentOptions(source.kits, (n, text) => option(`instrument:${n}`, text)),
+      ...flOptions(source, (n, text) => option(`fl:${n}`, text))],
+      () => (own("aux_patch") ? `synth:${own("aux_patch")}` : own("fl_sound") ? `fl:${own("fl_sound")}` : own("instrument") !== undefined ? `instrument:${own("instrument")}`
         : own("aux_patch") === "" ? "instrument:" : ""),
       (v) => {
         const [kind, what] = v.split(":");
-        store.setAll({ [path("aux_patch")]: kind === "synth" ? what : kind && !source.instrument ? "" : undefined,
-                       [path("instrument")]: kind === "instrument" && source.instrument ? what : undefined });
+        store.setAll({ [path("aux_patch")]: kind === "synth" ? what : undefined,
+                       [path("fl_sound")]: kind === "fl" ? what : undefined,
+                       [path("instrument")]: kind === "instrument" ? what : undefined });
       });
     const turns = [["gain", track.mix[0]], ["octave", playing.find((s) => s.type === "slider" && s.path === `parts.${name}.octave`)]]
       .filter(([, item]) => item).map(([key, item]) => {
@@ -602,8 +606,9 @@ const form = {
 
 /* What an added part can play, and what an instrument of a family most likely does. */
 const ROLES = { pad: "long chords", chords: "chords", bass: "bass line", arp: "arpeggio", melody: "melody", drums: "drums" };
-const ROLE_OF = { Bass: "bass", "Synth pad": "pad", Strings: "pad", "Choir & voice": "pad",
-  "Piano & keys": "chords", Guitar: "chords", "Organ & accordion": "chords" };
+const ROLE_OF = { "Crate bass": "bass", "Crate keys": "chords", "Crate chops & stabs": "chords", "Crate pads & leads": "pad", Bass: "bass", "Synth pad": "pad", Strings: "pad", "Choir & voice": "pad",
+  "Piano & keys": "chords", Guitar: "chords", "Organ & accordion": "chords",
+  "FL bass": "bass", "FL keys": "chords", "FL guitar": "chords", "FL pads": "pad", "FL choirs": "pad", "FL strings": "pad", "FL hits": "chords" };
 const PHRASE = 4; // bars (composer/clock.py)
 /* Where the last of some sections ends. */
 const borderAfter = (list) => list.at(-1).start + list.at(-1).length;
