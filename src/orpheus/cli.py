@@ -24,6 +24,12 @@ def cmd_aux_build(args) -> int:
     return 0
 
 
+def cmd_fl_import(args) -> int:
+    from .fl_import import fl_import
+    fl_import(args.install, agreed=args.i_own_fl_studio)
+    return 0
+
+
 def cmd_serve(args) -> int:
     from . import server
     server.serve(port=args.port)
@@ -103,6 +109,11 @@ def cmd_list(args) -> int:
     else:
         print("aux backend: not installed (optional; see docs/AUX.md) — "
               "GM instruments used everywhere")
+    from . import fl
+    if fl.available():
+        print(f"FL Studio sounds: imported ({len(fl.names(''))} instruments, {len(fl.names('drums'))} kits)")
+    else:
+        print("FL Studio sounds: none (optional; see docs/FL.md)")
     return 0
 
 
@@ -114,6 +125,9 @@ def cmd_instruments(args) -> int:
         for name in names:
             print(f"  {gm.PROGRAMS.get(name, ''):3}  {name}")
     print("\nkits, as the `instrument` of drums: " + ", ".join(filter(None, instruments.KITS)))
+    from . import fl
+    for family, names in {**fl.families(""), **fl.families("drums")}.items():
+        print(f"\n{family}, as `fl_sound`: " + ", ".join(names))
     print("\ndrum styles: " + ", ".join(STYLE_NAMES))
     return 0
 
@@ -246,6 +260,10 @@ def cmd_prompt(args) -> int:
         sections.append(f"\n{'=' * 60}\n## Installed aux patches and their knobs\n\n"
                         "For `aux_patch`, and for `synth` as knob: value. Shown as "
                         "default (lowest..highest).\n\n" + patches)
+    from . import fl
+    if fl.available():
+        sections.append(f"\n{'=' * 60}\n## Installed sounds of FL Studio, for `fl_sound`\n\n" + "\n".join(
+            f"- {family}: {', '.join(names)}" for role in ("", "drums") for family, names in fl.families(role).items()))
     print("\n".join(sections))
     return 0
 
@@ -288,6 +306,13 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("checkout", nargs="?",
                    help="path to the auxlang repo (remembered after the first time)")
     x.set_defaults(fn=cmd_aux_build)
+
+    f = sub.add_parser("fl-import",
+                       help="play the sounds of your own FL Studio (docs/FL.md)")
+    f.add_argument("install", help="the folder FL Studio is installed in")
+    f.add_argument("--i-own-fl-studio", action="store_true",
+                   help="do not ask: I have a license, and have read what it says about this")
+    f.set_defaults(fn=cmd_fl_import)
 
     c = sub.add_parser("check", help="validate genre/video docs")
     c.add_argument("files", nargs="+")

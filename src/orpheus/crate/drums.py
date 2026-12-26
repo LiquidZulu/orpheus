@@ -176,6 +176,11 @@ KITS: dict[str, tuple[dict[str, Voice], Callable]] = {
 }
 
 
+def level(drum: str) -> float:
+    """How loud a drum is in a kit: here, and so in any other."""
+    return {**_ALL, **KITS["knock_kit"][0]}[drum][0]
+
+
 def _layered(*sounds: np.ndarray) -> np.ndarray:
     out = np.zeros(max(map(len, sounds)))
     for x in sounds:
