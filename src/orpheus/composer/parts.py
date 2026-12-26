@@ -11,7 +11,7 @@ from ..midi import Note
 BEATS_PER_BAR = 4
 PATTERNS = {
     "chords": ["sustained", "stabs", "pulse", "arpeggio", "strum", "chops"],
-    "bass": ["root", "root_fifth", "pulse", "walk", "arp"],
+    "bass": ["root", "root_fifth", "pulse", "walk", "arp", "bounce"],
     "arp": ["up", "down", "updown", "pedal", "skip", "random"],
 }
 
@@ -191,6 +191,14 @@ def gen_chords(ctx: Ctx, name: str = "chords") -> list[Note]:
     return notes
 
 
+# Two bars of a bass that sits with a hip-hop kick: (beat, length, what), where `r` is the
+# root, `o` its octave or the fifth, and `n` a step on the way to the next chord.
+_BOUNCE = [
+    [(0.0, 1.5, "r"), (1.75, 0.22, "r"), (2.0, 1.2, "r"), (3.5, 0.45, "n")],
+    [(0.0, 1.2, "r"), (1.75, 0.65, "o"), (2.5, 0.9, "r"), (3.75, 0.24, "n")],
+]
+
+
 def gen_bass(ctx: Ctx, name: str = "bass") -> list[Note]:
     notes: list[Note] = []
 
@@ -243,6 +251,14 @@ def gen_bass(ctx: Ctx, name: str = "bass") -> list[Note]:
                 for i, p in enumerate(seq):
                     t = ctx.swing_time(b0 + i)
                     notes.append(Note(t, 0.9, p, round(v * (1 if i == 0 else 0.85))))
+            elif pattern == "bounce":
+                target = root_pitch(nxt, end_bar) if bar == end_bar - 1 else root
+                target += 12 * round((root - target) / 12)  # the nearest one
+                for beat, length, what in _BOUNCE[ctx.local(bar) % 2]:
+                    p = {"r": root, "o": r.choice([root + 12, fifth, fifth]),
+                         "n": target + r.choice([-1, 1, -2] if target != root else [-5, -2, 0])}[what]
+                    notes.append(Note(ctx.swing_time(b0 + beat), length, p,
+                                      round(v * (1 if beat == 0 else 0.9 if what == "r" else 0.82))))
             else:
                 notes.append(Note(b0, BEATS_PER_BAR - 0.1, root, v))
     return notes

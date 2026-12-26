@@ -271,7 +271,8 @@ Part-specific keys:
   (8th-note chugs), `arpeggio`, `strum`, `chops` (a loop cut up on pads: held until the next
   cut, two bars long, with passing chords; for anything sample-based).
 - `bass.pattern`: `root`, `root_fifth`, `pulse` (8ths), `walk` (jazz
-  quarter walk), `arp`.
+  quarter walk), `arp`, `bounce` (hip-hop: with the kick, two bars long, leading on to
+  the next chord).
 - `melody`: `density` 0-1 (notes per beat), `rest` 0-1 (chance a phrase
   slot is silence; a breathing, phrase-and-answer lead is ≈ 0.3-0.5), `motif_bars` 1-4,
   `variation` 0-1 (how much the motif mutates), `range` in semitones.
