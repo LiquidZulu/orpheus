@@ -256,7 +256,8 @@ defaults are the sound as its maker meant it.
 Part-specific keys:
 
 - `chords.pattern`: `sustained`, `stabs` (offbeat comps), `pulse`
-  (8th-note chugs), `arpeggio`, `strum`.
+  (8th-note chugs), `arpeggio`, `strum`, `chops` (a loop cut up on pads: held until the next
+  cut, two bars long, with passing chords; for anything sample-based).
 - `bass.pattern`: `root`, `root_fifth`, `pulse` (8ths), `walk` (jazz
   quarter walk), `arp`.
 - `melody`: `density` 0-1 (notes per beat), `rest` 0-1 (chance a phrase
